@@ -4,5 +4,6 @@
 
 # Сборка
 bin/
+.cache/
 
 .DS_Store
