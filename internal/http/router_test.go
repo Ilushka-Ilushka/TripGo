@@ -1,4 +1,4 @@
-package httpapi
+package http
 
 import (
 	"context"
@@ -9,7 +9,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	createhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/create"
+	finishhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/finish"
 )
+
+func invalidActions() Actions {
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	return Actions{Create: createhandler.New(nil, log).Handle, Finish: finishhandler.New(nil, log).Handle}
+}
 
 func TestHealthAndReadiness(t *testing.T) {
 	for _, tc := range []struct {
@@ -20,7 +28,7 @@ func TestHealthAndReadiness(t *testing.T) {
 	}{{"/health", errors.New("offline"), 200, "ok"}, {"/ready", nil, 200, "ok"}, {"/ready", errors.New("offline"), 503, "unavailable"}} {
 		t.Run(tc.path+tc.body, func(t *testing.T) {
 			calls := 0
-			h, err := New(nil, func(context.Context) error { calls++; return tc.dbErr }, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			h, err := New(Actions{}, func(context.Context) error { calls++; return tc.dbErr }, time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -35,11 +43,12 @@ func TestHealthAndReadiness(t *testing.T) {
 		})
 	}
 }
+
 func TestInvalidRequestsNeverReachBusinessLogic(t *testing.T) {
 	base := `{"user_id":"5cb72c04-7650-45c9-a79b-bcdba0631e0c","driver_id":"8860b315-ec86-42eb-a17c-7c163d721ff5","start_point":{"latitude":0,"longitude":0},"end_point":{"latitude":0,"longitude":0},"price":0}`
 	for _, body := range []string{`{}`, `null`, base + `{}`, strings.Replace(base, `"price":0`, `"price":-1`, 1), strings.Replace(base, `"price":0`, `"price":0,"extra":true`, 1), strings.Replace(base, `"latitude":0`, `"latitude":91`, 1), strings.Replace(base, `"latitude":0`, `"latitude":null`, 1), strings.Replace(base, `"longitude":0`, `"extra":0`, 1), strings.Replace(base, `"price":0`, `"price":null`, 1), strings.Replace(base, `"user_id":"5cb72c04-7650-45c9-a79b-bcdba0631e0c"`, `"user_id":"00000000-0000-0000-0000-000000000000"`, 1)} {
 		t.Run(body, func(t *testing.T) {
-			h, err := New(nil, nil, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			h, err := New(invalidActions(), nil, time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -53,8 +62,9 @@ func TestInvalidRequestsNeverReachBusinessLogic(t *testing.T) {
 		})
 	}
 }
+
 func TestInvalidTripID(t *testing.T) {
-	h, err := New(nil, nil, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h, err := New(Actions{}, nil, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +78,7 @@ func TestInvalidTripID(t *testing.T) {
 func TestFinishRejectsBodyBeforeBusinessLogic(t *testing.T) {
 	for _, body := range []string{`{}`, `garbage`, ` `} {
 		t.Run(body, func(t *testing.T) {
-			h, err := New(nil, nil, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			h, err := New(invalidActions(), nil, time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}

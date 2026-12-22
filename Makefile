@@ -13,25 +13,36 @@ DATABASE_MIN_CONNS ?= 2
 DATABASE_MAX_CONN_LIFETIME ?= 30m
 DATABASE_CONNECT_TIMEOUT ?= 5s
 DATABASE_QUERY_TIMEOUT ?= 3s
+OTEL_EXPORTER_OTLP_ENDPOINT ?= http://localhost:4317
+OTEL_EXPORTER_OTLP_PROTOCOL ?= grpc
+OTEL_TRACES_SAMPLER ?= parentbased_always_on
+OTEL_TRACES_SAMPLER_ARG ?= 1
+SERVICE_VERSION ?= dev
 -include .env
 export
 export GOCACHE := $(CURDIR)/.cache/go-build
 export GOMODCACHE := $(CURDIR)/.cache/mod
 export GOPATH := $(CURDIR)/.cache/gopath
+export GOLANGCI_LINT_CACHE := $(CURDIR)/.cache/lint
 
-.PHONY: run build test vet lint generate migrate migrate-down
+.PHONY: run build test test-integration vet lint generate migrate migrate-down
 run:
 	go run ./cmd/trip-service
 build:
 	go build ./...
 test:
-	go test -race -count=2 ./...
+	go test -race -count=2 -coverprofile=.cache/coverage.out ./...
+	go tool cover -func=.cache/coverage.out
+test-integration:
+	@test -n "$(TEST_DATABASE_URL)" || (echo 'TEST_DATABASE_URL is required' >&2; exit 1)
+	go test -race -count=2 -tags=integration ./...
 vet:
 	go vet ./...
-lint: vet
-# Lab 02 introduces golangci-lint; lab 01 uses the built-in analyzer.
+lint:
+	golangci-lint run ./...
 generate:
 	go tool oapi-codegen -config api/oapi-codegen.yaml contracts/openapi/trip-service.openapi.yaml
+	go generate ./internal/...
 migrate:
 	@test -n "$(DATABASE_URL)" || (echo 'DATABASE_URL is required' >&2; exit 1)
 	@go tool goose -dir migrations postgres "$(DATABASE_URL)" up
