@@ -1,0 +1,11 @@
+binary SHA256 c038ab2c87130b5cc4ef1eac8361f29f308cf27ee44094d48d75ca3bc1648a0a
+200 stale, interval 1s, stale after 60s, batch 100, workers 4, queue 10, push timeout 2s
+push admin 200: {'latency_ms': 500, 'fail_rate': 0, 'rate_limit_rps': 0}
+GET {"status": {"200": 400}, "invalid_or_transport_error": 0, "scheduled_s": 20, "elapsed_s": 19.951, "target_rps": 20, "p95_ms": 0.928, "max_ms": 3.905}
+service exit 0 stop seconds 1.265
+push admin 200: {'latency_ms': 0, 'fail_rate': 0, 'rate_limit_rps': 0}
+remaining owned trips: 0
+GET window since launch (s): 1.351 21.303
+OTLP +10.006s {"position_requests.duration:success": {"count": 68, "sum": 34.0709}, "position_requests.queue.size": 2, "position_requests.workers.active": 4, "position_requests:success": 68, "stale_checks.rows_read": {"count": 9, "sum": 900}, "stale_checks:dropped": 9, "stale_checks:duplicate": 48, "stale_checks:queued": 74, "trips.active": 200}
+OTLP +20.005s {"position_requests.duration:success": {"count": 148, "sum": 74.1514}, "position_requests.queue.size": 2, "position_requests.workers.active": 4, "position_requests:success": 148, "stale_checks.rows_read": {"count": 19, "sum": 1900}, "stale_checks:dropped": 19, "stale_checks:duplicate": 108, "stale_checks:queued": 154, "trips.active": 200}
+OTLP +22.560s {"position_requests.duration:success": {"count": 170, "sum": 85.1738}, "position_requests.queue.size": 0, "position_requests.workers.active": 0, "position_requests:success": 170, "stale_checks.rows_read": {"count": 21, "sum": 2100}, "stale_checks:dropped": 21, "stale_checks:duplicate": 120, "stale_checks:queued": 170, "trips.active": 200}

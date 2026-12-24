@@ -18,6 +18,7 @@ import (
 )
 
 type executor interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
@@ -73,7 +74,7 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID, lock bool) (trip.Trip, er
 	b := sq.Select(
 		"id", "user_id", "driver_id",
 		"start_latitude", "start_longitude", "end_latitude", "end_longitude",
-		"price", "status", "started_at", "finished_at",
+		"price", "status", "started_at", "finished_at", "last_position_at",
 	).
 		From("trips").
 		Where(sq.Eq{"id": id}).
@@ -91,7 +92,7 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID, lock bool) (trip.Trip, er
 	err = s.executor(ctx).QueryRow(ctx, query, args...).Scan(
 		&t.ID, &t.UserID, &t.DriverID,
 		&t.Start.Latitude, &t.Start.Longitude, &t.End.Latitude, &t.End.Longitude,
-		&t.Price, &t.Status, &t.StartedAt, &t.FinishedAt,
+		&t.Price, &t.Status, &t.StartedAt, &t.FinishedAt, &t.LastPositionAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, trip.ErrTripNotFound
@@ -100,6 +101,10 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID, lock bool) (trip.Trip, er
 		return t, fmt.Errorf("read trip: %w", err)
 	}
 	t.StartedAt = t.StartedAt.UTC()
+	if t.LastPositionAt != nil {
+		at := t.LastPositionAt.UTC()
+		t.LastPositionAt = &at
+	}
 	if t.FinishedAt != nil {
 		at := t.FinishedAt.UTC()
 		t.FinishedAt = &at

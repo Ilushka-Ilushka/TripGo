@@ -42,6 +42,7 @@ type Telemetry struct {
 	TracerProvider     trace.TracerProvider
 	MeterProvider      metric.MeterProvider
 	DBTracer           pgx.QueryTracer
+	positions          positionMetrics
 	created, completed metric.Int64Counter
 	active             metric.Int64UpDownCounter
 	duration           metric.Float64Histogram

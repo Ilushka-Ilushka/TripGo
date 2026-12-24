@@ -33,7 +33,7 @@ func (t *Telemetry) instruments() error {
 	t.created, t.completed = created, completed
 	t.active, t.duration = active, duration
 	t.DBTracer = newQueryTracer(t.TracerProvider, db)
-	return nil
+	return t.positions.initInstruments(meter, opts)
 }
 
 func (t *Telemetry) TripCreated(ctx context.Context)   { t.created.Add(ctx, 1) }

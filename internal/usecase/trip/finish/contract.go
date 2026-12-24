@@ -20,4 +20,9 @@ type tripRepository interface {
 type txManager interface {
 	Do(context.Context, func(context.Context) error) error
 }
-type metrics interface{ TripCompleted(context.Context) }
+type (
+	metrics interface{ TripCompleted(context.Context) }
+	checks  interface {
+		Cancel(context.Context, uuid.UUID)
+	}
+)

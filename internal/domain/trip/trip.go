@@ -44,26 +44,29 @@ func (d Data) Validate() error {
 	if d.Price < 0 {
 		return &ValidationError{Field: "price", Reason: "must not be negative"}
 	}
-	for _, point := range []struct {
-		name  string
-		value Coordinates
-	}{{"start_point", d.Start}, {"end_point", d.End}} {
-		if math.IsNaN(point.value.Latitude) || math.IsInf(point.value.Latitude, 0) || point.value.Latitude < -90 || point.value.Latitude > 90 {
-			return &ValidationError{Field: point.name + ".latitude", Reason: "must be between -90 and 90"}
-		}
-		if math.IsNaN(point.value.Longitude) || math.IsInf(point.value.Longitude, 0) || point.value.Longitude < -180 || point.value.Longitude > 180 {
-			return &ValidationError{Field: point.name + ".longitude", Reason: "must be between -180 and 180"}
-		}
+	if err := d.Start.validate("start_point"); err != nil {
+		return err
+	}
+	return d.End.validate("end_point")
+}
+
+func (c Coordinates) validate(name string) error {
+	if math.IsNaN(c.Latitude) || c.Latitude < -90 || c.Latitude > 90 {
+		return &ValidationError{Field: name + ".latitude", Reason: "must be between -90 and 90"}
+	}
+	if math.IsNaN(c.Longitude) || c.Longitude < -180 || c.Longitude > 180 {
+		return &ValidationError{Field: name + ".longitude", Reason: "must be between -180 and 180"}
 	}
 	return nil
 }
 
 type Trip struct {
 	Data
-	ID         uuid.UUID
-	Status     string
-	StartedAt  time.Time
-	FinishedAt *time.Time
+	ID             uuid.UUID
+	Status         string
+	StartedAt      time.Time
+	FinishedAt     *time.Time
+	LastPositionAt *time.Time
 }
 
 func New(data Data, id uuid.UUID, at time.Time) (Trip, error) {

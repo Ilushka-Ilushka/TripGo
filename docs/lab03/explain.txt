@@ -1,0 +1,31 @@
+BEGIN
+CREATE TABLE
+INSERT 0 20000
+ANALYZE
+First batch
+                                                                 QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.29..105.94 rows=100 width=40) (actual time=0.013..0.058 rows=100 loops=1)
+   Buffers: local hit=101
+   ->  Index Scan using trips_coalesce_id_idx on trips  (cost=0.29..1761.44 rows=1667 width=40) (actual time=0.012..0.053 rows=100 loops=1)
+         Index Cond: (COALESCE(last_position_at, started_at) < (now() - '00:01:00'::interval))
+         Buffers: local hit=101
+ Planning:
+   Buffers: shared hit=41, local hit=4
+ Planning Time: 0.196 ms
+ Execution Time: 0.069 ms
+(9 rows)
+
+Second batch
+                                                                                                                              QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.29..246.89 rows=100 width=40) (actual time=0.009..0.051 rows=100 loops=1)
+   Buffers: local hit=102
+   ->  Index Scan using trips_coalesce_id_idx on trips  (cost=0.29..1371.39 rows=556 width=40) (actual time=0.009..0.047 rows=100 loops=1)
+         Index Cond: ((COALESCE(last_position_at, started_at) < (now() - '00:01:00'::interval)) AND (ROW(COALESCE(last_position_at, started_at), id) > ROW('2026-12-28 10:21:52.200216+00'::timestamp with time zone, '30ace37b-2e70-45b0-91a6-67a897d7ad84'::uuid)))
+         Buffers: local hit=102
+ Planning Time: 0.042 ms
+ Execution Time: 0.087 ms
+(7 rows)
+
+ROLLBACK

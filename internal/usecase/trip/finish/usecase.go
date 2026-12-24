@@ -16,11 +16,12 @@ type Usecase struct {
 	repo    tripRepository
 	tx      txManager
 	metrics metrics
+	checks  checks
 	log     *slog.Logger
 }
 
-func New(repo tripRepository, tx txManager, meter metrics, log *slog.Logger) *Usecase {
-	return &Usecase{repo: repo, tx: tx, metrics: meter, log: log}
+func New(repo tripRepository, tx txManager, meter metrics, queue checks, log *slog.Logger) *Usecase {
+	return &Usecase{repo: repo, tx: tx, metrics: meter, checks: queue, log: log}
 }
 
 func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error) {
@@ -46,6 +47,7 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error)
 	if err != nil {
 		return model.Trip{}, fmt.Errorf("finish trip transaction: %w", err)
 	}
+	u.checks.Cancel(ctx, id)
 	u.metrics.TripCompleted(ctx)
 	u.log.InfoContext(ctx, "trip completed", "trip_id", t.ID.String())
 	return t, nil

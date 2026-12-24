@@ -159,3 +159,39 @@ func (mr *MockmetricsMockRecorder) TripCompleted(arg0 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TripCompleted", reflect.TypeOf((*Mockmetrics)(nil).TripCompleted), arg0)
 }
+
+// Mockchecks is a mock of checks interface.
+type Mockchecks struct {
+	ctrl     *gomock.Controller
+	recorder *MockchecksMockRecorder
+	isgomock struct{}
+}
+
+// MockchecksMockRecorder is the mock recorder for Mockchecks.
+type MockchecksMockRecorder struct {
+	mock *Mockchecks
+}
+
+// NewMockchecks creates a new mock instance.
+func NewMockchecks(ctrl *gomock.Controller) *Mockchecks {
+	mock := &Mockchecks{ctrl: ctrl}
+	mock.recorder = &MockchecksMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *Mockchecks) EXPECT() *MockchecksMockRecorder {
+	return m.recorder
+}
+
+// Cancel mocks base method.
+func (m *Mockchecks) Cancel(arg0 context.Context, arg1 uuid.UUID) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Cancel", arg0, arg1)
+}
+
+// Cancel indicates an expected call of Cancel.
+func (mr *MockchecksMockRecorder) Cancel(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancel", reflect.TypeOf((*Mockchecks)(nil).Cancel), arg0, arg1)
+}
