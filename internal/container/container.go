@@ -5,13 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
 
 	"github.com/Ilushka-Ilushka/TripGo/internal/config"
+	"github.com/Ilushka-Ilushka/TripGo/internal/consumer/tripcommands"
 	"github.com/Ilushka-Ilushka/TripGo/internal/gateway/push"
+	grpctransport "github.com/Ilushka-Ilushka/TripGo/internal/grpc"
 	transport "github.com/Ilushka-Ilushka/TripGo/internal/http"
 	"github.com/Ilushka-Ilushka/TripGo/internal/http/domainerror"
 	listhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/position/list"
@@ -19,23 +23,29 @@ import (
 	createhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/create"
 	finishhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/finish"
 	gethandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/get"
+	"github.com/Ilushka-Ilushka/TripGo/internal/infra/kafka"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/postgres/transaction"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/telemetry"
 	repository "github.com/Ilushka-Ilushka/TripGo/internal/repository/trip"
 	listcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/position/list"
 	savecase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/position/save"
 	createcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/create"
+	"github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/createcommand"
 	finishcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/finish"
 	getcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/get"
 	"github.com/Ilushka-Ilushka/TripGo/internal/worker/positions"
 )
 
 type Container struct {
-	Server    *http.Server
-	Telemetry *telemetry.Telemetry
-	pool      *pgxpool.Pool
-	checks    *positions.Pool
-	push      *push.Client
+	Server       *http.Server
+	Telemetry    *telemetry.Telemetry
+	pool         *pgxpool.Pool
+	checks       *positions.Pool
+	push         *push.Client
+	GRPC         *grpc.Server
+	grpcListener net.Listener
+	consumer     *tripcommands.Consumer
+	producer     *kafka.Producer
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -88,7 +98,7 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 	}
 	log := c.Telemetry.Logger
 	tracer := c.Telemetry.TracerProvider.Tracer("trip-service/positions")
-	c.push, err = push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout, tracer)
+	c.push, err = push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, c.Telemetry.TracerProvider, c.Telemetry.MeterProvider, log)
 	if err != nil {
 		return fmt.Errorf("initialize push gateway: %w", err)
 	}
@@ -99,11 +109,31 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 	if err = c.Telemetry.RegisterPositionGauges(checks.QueueSize, checks.Active); err != nil {
 		return fmt.Errorf("register position gauges: %w", err)
 	}
-	create := createhandler.New(createcase.New(repo, tx, c.Telemetry, log), log)
-	get := gethandler.New(getcase.New(repo), log)
-	finish := finishhandler.New(finishcase.New(repo, tx, c.Telemetry, checks, log), log)
-	save := savehandler.New(savecase.New(repo, tx, c.Telemetry, checks, time.Now), log)
-	list := listhandler.New(listcase.New(repo), log)
+	brokerConfig := kafka.Config{
+		Brokers: cfg.BrokerBrokers, EventsTopic: cfg.EventsTopic, CommandsTopic: cfg.CommandsTopic, DLQTopic: cfg.DLQTopic, Group: cfg.ConsumerGroup,
+		PublishTimeout: cfg.PublishTimeout, CommitTimeout: cfg.CommitTimeout, PollTimeout: cfg.PollTimeout, LagInterval: cfg.LagInterval,
+		MaxPartitions: cfg.MaxPartitions, MaxPollRecords: cfg.MaxPollRecords,
+	}
+	messagingTracer := c.Telemetry.TracerProvider.Tracer("trip-service/messaging")
+	messagingMeter := c.Telemetry.MeterProvider.Meter("trip-service/messaging")
+	c.producer, err = kafka.NewProducer(brokerConfig, log, messagingTracer, messagingMeter)
+	if err != nil {
+		return fmt.Errorf("initialize event producer: %w", err)
+	}
+	createUC := createcase.New(repo, tx, c.Telemetry, log)
+	getUC := getcase.New(repo)
+	finishUC := finishcase.New(repo, tx, c.Telemetry, checks, c.producer, log)
+	saveUC := savecase.New(repo, tx, c.Telemetry, checks, time.Now)
+	listUC := listcase.New(repo)
+	c.consumer, err = tripcommands.NewConsumer(brokerConfig, createcommand.New(repo, tx, createUC), log, messagingTracer, messagingMeter)
+	if err != nil {
+		return fmt.Errorf("initialize command consumer: %w", err)
+	}
+	create := createhandler.New(createUC, log)
+	get := gethandler.New(getUC, log)
+	finish := finishhandler.New(finishUC, log)
+	save := savehandler.New(saveUC, log)
+	list := listhandler.New(listUC, log)
 	router, err := transport.New(transport.Actions{Create: create.Handle, Get: get.Handle, Finish: finish.Handle, SavePosition: save.Handle, ListPositions: list.Handle}, c.pool.Ping, cfg.QueryTimeout)
 	if err != nil {
 		return fmt.Errorf("initialize HTTP router: %w", err)
@@ -115,6 +145,12 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
+	}
+	c.GRPC = grpctransport.New(grpctransport.Actions{Create: createUC, Get: getUC, Finish: finishUC, SavePosition: saveUC, ListPositions: listUC}, log, c.Telemetry.TracerProvider, c.Telemetry.MeterProvider)
+	var listenerConfig net.ListenConfig
+	c.grpcListener, err = listenerConfig.Listen(startup, "tcp", cfg.GRPCAddr)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
 	}
 	// The signal context expires before HTTP drains. Close owns scanner shutdown.
 	c.checks = checks
@@ -130,15 +166,21 @@ func (c *Container) Close(ctx context.Context) error {
 		drainErr = c.checks.Shutdown(ctx)
 	}
 	if c.push != nil {
-		c.push.CloseIdleConnections()
+		drainErr = errors.Join(drainErr, c.push.Close())
+	}
+	if c.consumer != nil {
+		drainErr = errors.Join(drainErr, c.consumer.Shutdown(ctx))
+	}
+	if c.producer != nil {
+		flush, cancel := context.WithTimeout(ctx, flushBudget(ctx))
+		if err := c.producer.Close(flush); err != nil {
+			c.Telemetry.Logger.WarnContext(ctx, "broker flush incomplete; dropping pending events", "error", err)
+		}
+		cancel()
 	}
 	// An optional collector cannot consume the database's shutdown budget.
 	// Reserve at least three quarters of the remaining budget for the pool.
-	flushBudget := time.Second
-	if deadline, ok := ctx.Deadline(); ok {
-		flushBudget = min(flushBudget, time.Until(deadline)/4)
-	}
-	flush, cancel := context.WithTimeout(ctx, flushBudget)
+	flush, cancel := context.WithTimeout(ctx, flushBudget(ctx))
 	if err := c.Telemetry.Shutdown(flush); err != nil {
 		c.Telemetry.Logger.WarnContext(ctx, "telemetry flush incomplete; dropping pending observations", "error", err)
 	}
@@ -154,4 +196,12 @@ func (c *Container) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.Join(drainErr, fmt.Errorf("close database: %w", ctx.Err()))
 	}
+}
+
+func flushBudget(ctx context.Context) time.Duration {
+	budget := time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	return budget
 }

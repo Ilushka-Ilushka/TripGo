@@ -59,7 +59,7 @@ func describeQuery(sql string) query {
 		case "FROM", "INTO", "UPDATE":
 			name, _, _ := strings.Cut(word, "(")
 			switch name {
-			case "TRIPS", "TRIP_STATUS_HISTORY", "TRIP_POSITIONS":
+			case "TRIPS", "TRIP_STATUS_HISTORY", "TRIP_POSITIONS", "PROCESSED_COMMANDS":
 				q.collection = strings.ToLower(name)
 			}
 			return q

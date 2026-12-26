@@ -19,7 +19,11 @@ type Executor interface {
 }
 
 type (
-	key     *pgxpool.Pool
+	key   *pgxpool.Pool
+	state struct {
+		tx          pgx.Tx
+		afterCommit []func(context.Context)
+	}
 	Manager struct {
 		pool    *pgxpool.Pool
 		timeout time.Duration
@@ -31,16 +35,17 @@ func New(pool *pgxpool.Pool, timeout time.Duration) *Manager {
 }
 
 func ExecutorFrom(ctx context.Context, pool *pgxpool.Pool) Executor {
-	if tx, ok := ctx.Value(key(pool)).(pgx.Tx); ok {
-		return tx
+	if current, ok := ctx.Value(key(pool)).(*state); ok {
+		return current.tx
 	}
 	return pool
 }
 
 func (m *Manager) Do(ctx context.Context, fn func(context.Context) error) (result error) {
-	if _, ok := ctx.Value(key(m.pool)).(pgx.Tx); ok {
+	if _, ok := ctx.Value(key(m.pool)).(*state); ok {
 		return fn(ctx)
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 	tx, err := m.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -54,11 +59,25 @@ func (m *Manager) Do(ctx context.Context, fn func(context.Context) error) (resul
 			result = errors.Join(result, fmt.Errorf("rollback transaction: %w", err))
 		}
 	}()
-	if err = fn(context.WithValue(ctx, key(m.pool), tx)); err != nil {
+	current := &state{tx: tx}
+	if err = fn(context.WithValue(ctx, key(m.pool), current)); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
+	for _, notify := range current.afterCommit {
+		notify(parent)
+	}
 	return nil
+}
+
+// AfterCommit defers non-I/O notifications to the outermost successful commit.
+// A transaction context is single-owner, just like the pgx transaction itself.
+func (m *Manager) AfterCommit(ctx context.Context, notify func(context.Context)) {
+	if current, ok := ctx.Value(key(m.pool)).(*state); ok {
+		current.afterCommit = append(current.afterCommit, notify)
+		return
+	}
+	notify(ctx)
 }

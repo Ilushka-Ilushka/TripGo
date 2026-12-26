@@ -36,6 +36,7 @@ func TestFinish(t *testing.T) {
 			tx := NewMocktxManager(ctrl)
 			meter := NewMockmetrics(ctrl)
 			queue := NewMockchecks(ctrl)
+			events := NewMockpublisher(ctrl)
 			id := uuid.New()
 			repo.EXPECT().Get(gomock.Any(), id, true).Return(model.Trip{ID: id, Status: tc.status}, tc.fetch)
 			if tc.fetch == nil && tc.status == trip.StatusActive {
@@ -59,8 +60,14 @@ func TestFinish(t *testing.T) {
 			if tc.want == nil {
 				queue.EXPECT().Cancel(gomock.Any(), id)
 				meter.EXPECT().TripCompleted(gomock.Any())
+				events.EXPECT().PublishCompleted(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, event model.TripCompletedEvent) error {
+					if event.TripID != id || event.EventID == uuid.Nil || event.EventType != "trip.completed" || event.FinishedAt.IsZero() || event.OccurredAt.IsZero() {
+						t.Fatalf("invalid event %#v", event)
+					}
+					return errors.New("broker unavailable")
+				})
 			}
-			got, err := finish.New(repo, tx, meter, queue, slog.New(slog.NewJSONHandler(io.Discard, nil))).Execute(context.Background(), id)
+			got, err := finish.New(repo, tx, meter, queue, events, slog.New(slog.NewJSONHandler(io.Discard, nil))).Execute(context.Background(), id)
 			if tc.want != nil {
 				if !errors.Is(err, tc.want) || got.ID != uuid.Nil {
 					t.Fatalf("result %#v %v", got, err)

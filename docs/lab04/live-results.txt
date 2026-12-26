@@ -1,0 +1,19 @@
+service SHA256 95a253072f4e4ac0b5a2b2327de77af7b319d7912ebf4b7d85d2e87d2f655d42
+mode: online
+isolated Kafka prefix smoke04-e039a16b3ff1477f8bc7bd2b3a5cf3d5-
+HTTP health 200 at 0.051s; ready 200
+gRPC health SERVING, reflection lists TripService, 5 methods, InvalidArgument/NotFound/AlreadyExists/FailedPrecondition, real SendPush request and acknowledgement OK
+HTTP GET completed trip and one matching position: 200/200
+Redpanda trip.completed: key, event_type, event_id (UUID/body), content-type, IDs, price, times OK; partition 0 offset 0 traceparent present True
+exit 0 stop 0.007s publication ERROR logs 0
+temporary group and topics absent after cleanup
+SQL: completed, finish time set, two history entries
+final OTLP: {'position_requests:success': 1, 'events.published:ok:trip.completed': 1}
+remaining owned trips: 0
+mode: offline (reserved socket, not listening)
+HTTP health 200 at 0.051s; ready 200
+offline HTTP create 201 finish 200 (2.003s) GET 200 completed
+exit 0 stop 0.007s publication ERROR logs 1
+SQL: completed, finish time set, two history entries
+final OTLP: {'events.published:error:trip.completed': 1}
+remaining owned trips: 0

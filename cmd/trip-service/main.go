@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -34,23 +33,18 @@ func run() error {
 		return err
 	}
 	log := app.Telemetry.Logger
-	exited := make(chan error, 1)
-	go func() { exited <- app.Server.ListenAndServe() }()
-	log.InfoContext(ctx, "service started", "addr", cfg.HTTPAddr)
+	exited := app.Start(ctx)
+	log.InfoContext(ctx, "service started", "http_addr", cfg.HTTPAddr, "grpc_addr", cfg.GRPCAddr)
 	var serveErr error
 	select {
 	case serveErr = <-exited:
-		if errors.Is(serveErr, http.ErrServerClosed) {
-			serveErr = nil
-		}
 	case <-ctx.Done():
 	}
 	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 	defer cancel()
-	shutdownErr := app.Server.Shutdown(shutdown)
+	shutdownErr := app.Shutdown(shutdown)
 	if shutdownErr != nil {
 		log.ErrorContext(shutdown, "shutdown budget exceeded; forcing connections closed")
-		shutdownErr = errors.Join(shutdownErr, app.Server.Close())
 	}
 	closeErr := app.Close(shutdown)
 	if err = errors.Join(serveErr, shutdownErr, closeErr); err != nil {

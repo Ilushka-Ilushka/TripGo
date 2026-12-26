@@ -18,6 +18,7 @@ import (
 
 	"github.com/Ilushka-Ilushka/TripGo/internal/domain/trip"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/postgres/transaction"
+	"github.com/Ilushka-Ilushka/TripGo/internal/model"
 	createcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/create"
 	finishcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/finish"
 )
@@ -55,7 +56,7 @@ func TestConcurrentLifecycle(t *testing.T) {
 	tx := transaction.New(pool, 5*time.Second)
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	create := createcase.New(store, tx, noMetrics{}, log)
-	finishcase := finishcase.New(store, tx, noMetrics{}, noChecks{}, log)
+	finishcase := finishcase.New(store, tx, noMetrics{}, noChecks{}, noMetrics{}, log)
 	ctx := context.Background()
 	data := testData()
 	var wg sync.WaitGroup
@@ -186,8 +187,9 @@ type (
 func (noChecks) Cancel(context.Context, uuid.UUID) {}
 func (noMetrics) PositionSaved(context.Context)    {}
 
-func (noMetrics) TripCreated(context.Context)   {}
-func (noMetrics) TripCompleted(context.Context) {}
+func (noMetrics) TripCreated(context.Context)                                      {}
+func (noMetrics) TripCompleted(context.Context)                                    {}
+func (noMetrics) PublishCompleted(context.Context, model.TripCompletedEvent) error { return nil }
 
 func TestTimestampRoundTripMatchesCreateAndFinish(t *testing.T) {
 	store, pool := testStore(t)
@@ -221,7 +223,7 @@ func TestTimestampRoundTripMatchesCreateAndFinish(t *testing.T) {
 		}
 	}
 	assertEqual(created)
-	finished, err := finishcase.New(store, tx, noMetrics{}, noChecks{}, log).Execute(ctx, created.ID)
+	finished, err := finishcase.New(store, tx, noMetrics{}, noChecks{}, noMetrics{}, log).Execute(ctx, created.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
