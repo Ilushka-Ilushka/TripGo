@@ -110,6 +110,18 @@ func (m *MocktxManager) EXPECT() *MocktxManagerMockRecorder {
 	return m.recorder
 }
 
+// AfterCommit mocks base method.
+func (m *MocktxManager) AfterCommit(arg0 context.Context, arg1 func(context.Context)) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "AfterCommit", arg0, arg1)
+}
+
+// AfterCommit indicates an expected call of AfterCommit.
+func (mr *MocktxManagerMockRecorder) AfterCommit(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AfterCommit", reflect.TypeOf((*MocktxManager)(nil).AfterCommit), arg0, arg1)
+}
+
 // Do mocks base method.
 func (m *MocktxManager) Do(arg0 context.Context, arg1 func(context.Context) error) error {
 	m.ctrl.T.Helper()
@@ -160,42 +172,42 @@ func (mr *MockmetricsMockRecorder) TripCompleted(arg0 any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TripCompleted", reflect.TypeOf((*Mockmetrics)(nil).TripCompleted), arg0)
 }
 
-// Mockpublisher is a mock of publisher interface.
-type Mockpublisher struct {
+// Mockoutbox is a mock of outbox interface.
+type Mockoutbox struct {
 	ctrl     *gomock.Controller
-	recorder *MockpublisherMockRecorder
+	recorder *MockoutboxMockRecorder
 	isgomock struct{}
 }
 
-// MockpublisherMockRecorder is the mock recorder for Mockpublisher.
-type MockpublisherMockRecorder struct {
-	mock *Mockpublisher
+// MockoutboxMockRecorder is the mock recorder for Mockoutbox.
+type MockoutboxMockRecorder struct {
+	mock *Mockoutbox
 }
 
-// NewMockpublisher creates a new mock instance.
-func NewMockpublisher(ctrl *gomock.Controller) *Mockpublisher {
-	mock := &Mockpublisher{ctrl: ctrl}
-	mock.recorder = &MockpublisherMockRecorder{mock}
+// NewMockoutbox creates a new mock instance.
+func NewMockoutbox(ctrl *gomock.Controller) *Mockoutbox {
+	mock := &Mockoutbox{ctrl: ctrl}
+	mock.recorder = &MockoutboxMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *Mockpublisher) EXPECT() *MockpublisherMockRecorder {
+func (m *Mockoutbox) EXPECT() *MockoutboxMockRecorder {
 	return m.recorder
 }
 
-// PublishCompleted mocks base method.
-func (m *Mockpublisher) PublishCompleted(arg0 context.Context, arg1 model.TripCompletedEvent) error {
+// Enqueue mocks base method.
+func (m *Mockoutbox) Enqueue(arg0 context.Context, arg1 model.TripCompletedEvent) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PublishCompleted", arg0, arg1)
+	ret := m.ctrl.Call(m, "Enqueue", arg0, arg1)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// PublishCompleted indicates an expected call of PublishCompleted.
-func (mr *MockpublisherMockRecorder) PublishCompleted(arg0, arg1 any) *gomock.Call {
+// Enqueue indicates an expected call of Enqueue.
+func (mr *MockoutboxMockRecorder) Enqueue(arg0, arg1 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishCompleted", reflect.TypeOf((*Mockpublisher)(nil).PublishCompleted), arg0, arg1)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Enqueue", reflect.TypeOf((*Mockoutbox)(nil).Enqueue), arg0, arg1)
 }
 
 // Mockchecks is a mock of checks interface.

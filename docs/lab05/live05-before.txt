@@ -1,0 +1,14 @@
+Lab 4 binary SHA256 eb80a56cb41e7d0abe009bc5a551d3d3fd89da6bbdb5b98a6e2e36145b555375
+200 stale, 1s scans x 100, workers=4 queue=10 timeout=5s Lab04 baseline
+isolated Kafka prefix smoke04-a9a57947e2c9478fbf62d043977cb862-
+push admin 200: {'latency_ms': 2000, 'fail_rate': 0.5, 'rate_limit_rps': 0}
+HTTP health 200 at 0.051s; ready 200
+GET {"status": {"200": 400}, "invalid_or_transport_error": 0, "scheduled_s": 20, "elapsed_s": 19.951, "target_rps": 20, "p95_ms": 0.83, "max_ms": 1.224}
+exit 0 stop 5.772s publication ERROR logs 0
+push admin 200: {'latency_ms': 0, 'fail_rate': 0, 'rate_limit_rps': 0}
+remaining owned trips: 0
+temporary group and topics absent after cleanup
+GET window since launch (s): 1.352 21.303
+OTLP +10.006s window {"position_requests.duration:error": {"count": 10, "sum": 20.0128}, "position_requests.duration:success": {"count": 6, "sum": 12.009}, "position_requests.queue.size": 6, "position_requests.workers.active": 4, "position_requests:error": 10, "position_requests:success": 6, "rpc.client.duration:0:SendPush": {"count": 6, "sum": 12.009}, "rpc.client.duration:14:SendPush": {"count": 10, "sum": 20.0124}, "stale_checks.rows_read": {"count": 9, "sum": 900}, "stale_checks:dropped": 9, "stale_checks:duplicate": 96, "stale_checks:queued": 26, "trips.active": 200}
+OTLP +20.005s window {"position_requests.duration:error": {"count": 23, "sum": 46.0342}, "position_requests.duration:success": {"count": 13, "sum": 26.0191}, "position_requests.queue.size": 6, "position_requests.workers.active": 4, "position_requests:error": 23, "position_requests:success": 13, "rpc.client.duration:0:SendPush": {"count": 13, "sum": 26.0189}, "rpc.client.duration:14:SendPush": {"count": 23, "sum": 46.0333}, "stale_checks.rows_read": {"count": 19, "sum": 1900}, "stale_checks:dropped": 19, "stale_checks:duplicate": 216, "stale_checks:queued": 46, "trips.active": 200}
+OTLP +27.035s total {"position_requests.duration:error": {"count": 29, "sum": 58.0427}, "position_requests.duration:success": {"count": 21, "sum": 42.0304}, "position_requests.queue.size": 0, "position_requests.workers.active": 0, "position_requests:error": 29, "position_requests:success": 21, "rpc.client.duration:0:SendPush": {"count": 21, "sum": 42.0301}, "rpc.client.duration:14:SendPush": {"count": 29, "sum": 58.0415}, "stale_checks.rows_read": {"count": 21, "sum": 2100}, "stale_checks:dropped": 21, "stale_checks:duplicate": 240, "stale_checks:queued": 50, "trips.active": 200}

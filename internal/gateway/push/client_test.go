@@ -3,9 +3,12 @@ package push_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,18 +20,47 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/goleak"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/Ilushka-Ilushka/TripGo/internal/gateway/push"
 	pb "github.com/Ilushka-Ilushka/TripGo/internal/generated/push/v1"
+	"github.com/Ilushka-Ilushka/TripGo/internal/infra/resilience"
 	"github.com/Ilushka-Ilushka/TripGo/internal/model"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
+
+type clock struct {
+	now   time.Time
+	waits []time.Duration
+}
+
+func (c *clock) Now() time.Time { return c.now }
+func (c *clock) Wait(ctx context.Context, d time.Duration) error {
+	c.waits = append(c.waits, d)
+	c.now = c.now.Add(d)
+	return ctx.Err()
+}
+
+func policy(t *testing.T, attempts, burst int, clk *clock) push.Policy {
+	t.Helper()
+	meter := noop.NewMeterProvider().Meter("test")
+	r, err := resilience.NewWithClock(resilience.Config{MaxAttempts: attempts, Initial: time.Millisecond, Max: time.Second, Multiplier: 2}, meter, slog.Default(), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := resilience.NewBucket(0.001, burst, meter, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return push.Policy{Retry: r, Bucket: b, AttemptTimeout: time.Second}
+}
 
 type endpoint struct {
 	pb.UnimplementedPushServiceServer
@@ -77,7 +109,7 @@ func TestRequestPosition(t *testing.T) {
 		calls <- call{r, p.Addr.String(), parent}
 		return status.Error(<-replies, "private server error")
 	})
-	client, err := push.New(addr, 3*time.Second, tp, mp, log)
+	client, err := push.New(addr, 3*time.Second, tp, mp, log, policy(t, 1, 4, &clock{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,28 +176,116 @@ func assertMetrics(t *testing.T, reader *sdkmetric.ManualReader) {
 
 func TestTimeoutAndCancellation(t *testing.T) {
 	addr := serve(t, func(ctx context.Context, _ *pb.SendPushRequest) error { <-ctx.Done(); return ctx.Err() })
-	client, err := push.New(addr, 100*time.Millisecond, sdktrace.NewTracerProvider(), noop.NewMeterProvider(), slog.Default())
+	client, err := push.New(addr, 100*time.Millisecond, sdktrace.NewTracerProvider(), noop.NewMeterProvider(), slog.Default(), policy(t, 1, 1, &clock{}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	if err = client.RequestPosition(t.Context(), model.StaleTrip{}); status.Code(err) != codes.DeadlineExceeded {
+	expired, stop := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	defer stop()
+	if err = client.RequestPosition(expired, model.StaleTrip{}); status.Code(err) != codes.DeadlineExceeded {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err = client.RequestPosition(ctx, model.StaleTrip{}); status.Code(err) != codes.Canceled {
+	if err = client.RequestPosition(ctx, model.StaleTrip{}); status.Code(err) != codes.Canceled || !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
 
 func TestInvalidConfig(t *testing.T) {
 	for _, addr := range []string{"", "localhost", "localhost:0", "localhost:bad", "https://host:80"} {
-		if _, err := push.New(addr, time.Second, nil, nil, nil); err == nil {
+		if _, err := push.New(addr, time.Second, nil, nil, nil, push.Policy{}); err == nil {
 			t.Errorf("accepted %s", addr)
 		}
 	}
-	if _, err := push.New("localhost:9090", 0, nil, nil, nil); err == nil {
+	if _, err := push.New("localhost:9090", 0, nil, nil, nil, push.Policy{}); err == nil {
 		t.Error("accepted zero timeout")
+	}
+}
+
+func TestRetryHintsAndStableCommand(t *testing.T) {
+	hint, err := status.New(codes.ResourceExhausted, "busy").WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(150 * time.Millisecond)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(chan string, 5)
+	var calls atomic.Int32
+	addr := serve(t, func(ctx context.Context, r *pb.SendPushRequest) error {
+		ids <- r.RequestId
+		switch calls.Add(1) {
+		case 1:
+			if err := grpc.SetHeader(ctx, metadata.Pairs("retry-after", "2")); err != nil {
+				t.Error(err)
+			}
+			return status.Error(codes.ResourceExhausted, "busy")
+		case 2:
+			return hint.Err()
+		case 3:
+			if err := grpc.SetTrailer(ctx, metadata.Pairs("grpc-retry-pushback-ms", "70")); err != nil {
+				t.Error(err)
+			}
+			return status.Error(codes.Unavailable, "unavailable")
+		case 4:
+			return status.Error(codes.DeadlineExceeded, "timeout")
+		default:
+			return nil
+		}
+	})
+	clk := &clock{now: time.Now()}
+	client, err := push.New(addr, 10*time.Second, sdktrace.NewTracerProvider(), noop.NewMeterProvider(), slog.Default(), policy(t, 5, 5, clk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.RequestPosition(t.Context(), model.StaleTrip{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []time.Duration{2 * time.Second, 150 * time.Millisecond, 70 * time.Millisecond, 8 * time.Millisecond}
+	if !slices.Equal(clk.waits, want) || len(ids) != 5 {
+		t.Fatalf("waits=%v calls=%d", clk.waits, len(ids))
+	}
+	id := <-ids
+	for range 4 {
+		if <-ids != id {
+			t.Fatal("request ID changed on retry")
+		}
+	}
+}
+
+func TestPermanentErrorsAndLocalLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		code, want codes.Code
+		pushback   string
+		waits      int
+	}{
+		{"invalid", codes.InvalidArgument, codes.InvalidArgument, "", 0},
+		{"negative pushback", codes.Unavailable, codes.Unavailable, "-1", 0},
+		{"exceeds budget", codes.Unavailable, codes.Unavailable, "60000", 0},
+		{"token exhausted on retry", codes.Unavailable, codes.ResourceExhausted, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			addr := serve(t, func(ctx context.Context, _ *pb.SendPushRequest) error {
+				calls.Add(1)
+				if tc.pushback != "" {
+					if err := grpc.SetTrailer(ctx, metadata.Pairs("grpc-retry-pushback-ms", tc.pushback)); err != nil {
+						t.Error(err)
+					}
+				}
+				return status.Error(tc.code, "failure")
+			})
+			clk := &clock{now: time.Now()}
+			client, err := push.New(addr, 5*time.Second, sdktrace.NewTracerProvider(), noop.NewMeterProvider(), slog.Default(), policy(t, 3, 1, clk))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			err = client.RequestPosition(t.Context(), model.StaleTrip{})
+			if status.Code(err) != tc.want || calls.Load() != 1 || len(clk.waits) != tc.waits {
+				t.Fatalf("err=%v calls=%d waits=%v", err, calls.Load(), clk.waits)
+			}
+		})
 	}
 }

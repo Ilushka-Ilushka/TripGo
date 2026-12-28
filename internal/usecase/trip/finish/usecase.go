@@ -13,16 +13,16 @@ import (
 )
 
 type Usecase struct {
-	repo      tripRepository
-	tx        txManager
-	metrics   metrics
-	checks    checks
-	publisher publisher
-	log       *slog.Logger
+	repo    tripRepository
+	tx      txManager
+	metrics metrics
+	checks  checks
+	events  outbox
+	log     *slog.Logger
 }
 
-func New(repo tripRepository, tx txManager, meter metrics, queue checks, events publisher, log *slog.Logger) *Usecase {
-	return &Usecase{repo: repo, tx: tx, metrics: meter, checks: queue, publisher: events, log: log}
+func New(repo tripRepository, tx txManager, meter metrics, queue checks, events outbox, log *slog.Logger) *Usecase {
+	return &Usecase{repo: repo, tx: tx, metrics: meter, checks: queue, events: events, log: log}
 }
 
 func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error) {
@@ -43,20 +43,22 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error)
 		if err = u.repo.History(ctx, id, &previous, t.Status, *t.FinishedAt); err != nil {
 			return fmt.Errorf("insert completion history: %w", err)
 		}
+		event := model.TripCompletedEvent{
+			EventID: uuid.New(), EventType: "trip.completed", TripID: t.ID, UserID: t.UserID, DriverID: t.DriverID, Price: t.Price,
+			StartedAt: t.StartedAt, FinishedAt: *t.FinishedAt, OccurredAt: time.Now().UTC().Truncate(time.Microsecond),
+		}
+		if err = u.events.Enqueue(ctx, event); err != nil {
+			return fmt.Errorf("enqueue completion: %w", err)
+		}
+		u.tx.AfterCommit(ctx, func(ctx context.Context) {
+			u.checks.Cancel(ctx, id)
+			u.metrics.TripCompleted(ctx)
+			u.log.InfoContext(ctx, "trip completed", "trip_id", id.String(), "event_id", event.EventID.String())
+		})
 		return nil
 	})
 	if err != nil {
 		return model.Trip{}, fmt.Errorf("finish trip transaction: %w", err)
 	}
-	u.checks.Cancel(ctx, id)
-	u.metrics.TripCompleted(ctx)
-	u.log.InfoContext(ctx, "trip completed", "trip_id", t.ID.String())
-	event := model.TripCompletedEvent{
-		EventID: uuid.New(), EventType: "trip.completed", TripID: t.ID, UserID: t.UserID, DriverID: t.DriverID, Price: t.Price,
-		StartedAt: t.StartedAt, FinishedAt: *t.FinishedAt, OccurredAt: time.Now().UTC().Truncate(time.Microsecond),
-	}
-	// The transport publisher owns Error logging and the publication metric.
-	// The database is committed: a failed publication must not change success.
-	_ = u.publisher.PublishCompleted(ctx, event)
 	return t, nil
 }

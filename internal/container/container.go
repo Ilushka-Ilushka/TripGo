@@ -25,7 +25,9 @@ import (
 	gethandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/get"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/kafka"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/postgres/transaction"
+	"github.com/Ilushka-Ilushka/TripGo/internal/infra/resilience"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/telemetry"
+	outboxrepo "github.com/Ilushka-Ilushka/TripGo/internal/repository/outbox"
 	repository "github.com/Ilushka-Ilushka/TripGo/internal/repository/trip"
 	listcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/position/list"
 	savecase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/position/save"
@@ -33,6 +35,7 @@ import (
 	"github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/createcommand"
 	finishcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/finish"
 	getcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/get"
+	outboxworker "github.com/Ilushka-Ilushka/TripGo/internal/worker/outbox"
 	"github.com/Ilushka-Ilushka/TripGo/internal/worker/positions"
 )
 
@@ -46,6 +49,7 @@ type Container struct {
 	grpcListener net.Listener
 	consumer     *tripcommands.Consumer
 	producer     *kafka.Producer
+	outbox       *outboxworker.Worker
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -97,8 +101,12 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("register active trips gauge: %w", err)
 	}
 	log := c.Telemetry.Logger
+	policies, err := c.newPolicies(cfg)
+	if err != nil {
+		return fmt.Errorf("initialize resilience: %w", err)
+	}
 	tracer := c.Telemetry.TracerProvider.Tracer("trip-service/positions")
-	c.push, err = push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, c.Telemetry.TracerProvider, c.Telemetry.MeterProvider, log)
+	c.push, err = push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, c.Telemetry.TracerProvider, c.Telemetry.MeterProvider, log, push.Policy{Retry: policies.retry, Bucket: policies.bucket, AttemptTimeout: cfg.PushAttemptTimeout})
 	if err != nil {
 		return fmt.Errorf("initialize push gateway: %w", err)
 	}
@@ -113,6 +121,7 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 		Brokers: cfg.BrokerBrokers, EventsTopic: cfg.EventsTopic, CommandsTopic: cfg.CommandsTopic, DLQTopic: cfg.DLQTopic, Group: cfg.ConsumerGroup,
 		PublishTimeout: cfg.PublishTimeout, CommitTimeout: cfg.CommitTimeout, PollTimeout: cfg.PollTimeout, LagInterval: cfg.LagInterval,
 		MaxPartitions: cfg.MaxPartitions, MaxPollRecords: cfg.MaxPollRecords,
+		Retry: policies.retry, PublishAttemptTimeout: cfg.BrokerAttemptTimeout,
 	}
 	messagingTracer := c.Telemetry.TracerProvider.Tracer("trip-service/messaging")
 	messagingMeter := c.Telemetry.MeterProvider.Meter("trip-service/messaging")
@@ -122,7 +131,15 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 	}
 	createUC := createcase.New(repo, tx, c.Telemetry, log)
 	getUC := getcase.New(repo)
-	finishUC := finishcase.New(repo, tx, c.Telemetry, checks, c.producer, log)
+	outboxStore := outboxrepo.New(c.pool, cfg.QueryTimeout)
+	if err = c.Telemetry.RegisterOutboxPending(outboxStore.CountPending); err != nil {
+		return fmt.Errorf("register outbox metrics: %w", err)
+	}
+	// Selection + failed-attempt persistence + commit retain their own query
+	// budgets after a broker publication has exhausted its total deadline.
+	outboxTx := transaction.New(c.pool, cfg.PublishTimeout+3*cfg.QueryTimeout)
+	c.outbox = outboxworker.New(outboxworker.Config{PollInterval: cfg.OutboxPollInterval, PublishTimeout: cfg.PublishTimeout, QueryTimeout: cfg.QueryTimeout, BatchSize: cfg.OutboxBatchSize}, outboxStore, outboxTx, c.producer, policies.retry, c.Telemetry, log)
+	finishUC := finishcase.New(repo, tx, c.Telemetry, checks, outboxStore, log)
 	saveUC := savecase.New(repo, tx, c.Telemetry, checks, time.Now)
 	listUC := listcase.New(repo)
 	c.consumer, err = tripcommands.NewConsumer(brokerConfig, createcommand.New(repo, tx, createUC), log, messagingTracer, messagingMeter)
@@ -155,6 +172,7 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 	// The signal context expires before HTTP drains. Close owns scanner shutdown.
 	c.checks = checks
 	c.checks.Start(context.WithoutCancel(ctx))
+	c.outbox.Start(context.WithoutCancel(ctx))
 	return nil
 }
 
@@ -164,6 +182,9 @@ func (c *Container) Close(ctx context.Context) error {
 	var drainErr error
 	if c.checks != nil {
 		drainErr = c.checks.Shutdown(ctx)
+	}
+	if c.outbox != nil {
+		drainErr = errors.Join(drainErr, c.outbox.Shutdown(ctx))
 	}
 	if c.push != nil {
 		drainErr = errors.Join(drainErr, c.push.Close())
@@ -196,6 +217,24 @@ func (c *Container) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.Join(drainErr, fmt.Errorf("close database: %w", ctx.Err()))
 	}
+}
+
+type policies struct {
+	retry  *resilience.Retry
+	bucket *resilience.Bucket
+}
+
+func (c *Container) newPolicies(cfg config.Config) (policies, error) {
+	meter := c.Telemetry.MeterProvider.Meter("trip-service/resilience")
+	retry, err := resilience.New(resilience.Config{MaxAttempts: cfg.RetryMaxAttempts, Initial: cfg.BackoffInitial, Max: cfg.BackoffMax, Multiplier: cfg.BackoffMultiplier, Jitter: cfg.BackoffJitter}, meter, c.Telemetry.Logger)
+	if err != nil {
+		return policies{}, err
+	}
+	bucket, err := resilience.NewBucket(cfg.PushRateRPS, cfg.PushRateBurst, meter, c.Telemetry.Logger)
+	if err != nil {
+		return policies{}, err
+	}
+	return policies{retry: retry, bucket: bucket}, nil
 }
 
 func flushBudget(ctx context.Context) time.Duration {

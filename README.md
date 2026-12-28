@@ -1,8 +1,10 @@
-# TripGo — лабораторная работа 04
+# TripGo — лабораторная работа 05 (вариант A: Transactional Outbox)
 
 Сервис поездок и маршрутов на Go 1.24.4: HTTP и gRPC над общими usecase,
 PostgreSQL, фоновые запросы координат через gRPC Push Service, Kafka-команды
-с inbox и события завершения. Модуль `github.com/Ilushka-Ilushka/TripGo`.
+с inbox, устойчивые исходящие вызовы и надёжная доставка событий через outbox.
+Модуль `github.com/Ilushka-Ilushka/TripGo`. Выбран вариант A: он закрывает известное
+окно потери событий ЛР4, не меняя HTTP/gRPC-контракты.
 
 ## Запуск и проверка
 
@@ -17,7 +19,7 @@ make migrate
 make run
 ```
 
-Окружение ЛР4 включает PostgreSQL, observability, Push Service и Redpanda.
+Окружение ЛР5 включает PostgreSQL, observability, Push Service и Redpanda.
 Make задаёт локальные defaults, не заменяя экспортированные значения, затем
 читает `.env` от tripgoctl. Явные аргументы make имеют наивысший приоритет.
 Не заменяйте адреса из `.env` примерами. При запуске без Make экспортируйте
@@ -31,7 +33,7 @@ make generate             # OpenAPI + protobuf + соседние gomock-фай�
 make lint                 # обязательный набор линтеров, gofumpt/gci, depguard
 make test                 # -race -count=2, покрытие каждого пакета и итог
 make test-integration     # -race -count=2, реальные PostgreSQL и брокер
-make migrate-down         # откат последней миграции: inbox ЛР4
+make migrate-down         # откат последней миграции: outbox ЛР5
 ```
 
 Для интеграционных тестов экспортируйте `TEST_DATABASE_URL` отдельной БД с
@@ -51,6 +53,9 @@ TEST_DATABASE_URL="$TEST_DATABASE_URL" BROKER_BROKERS="$BROKER_BROKERS" make tes
 rollback. Broker→DB тест проверяет валидную команду, дубль, битый JSON и следующую
 валидную команду, DLQ и durable offset. Минимум покрытия domain/usecase — 50%,
 актуальные проценты печатает `make test`. Кеши и coverage лежат в `.cache/`.
+Для backoff/лимитера время и случайность подменяются: unit-тесты не ждут реальных
+задержек и гоняются с race detector. Outbox-тесты проверяют атомарность finish,
+сохранение ошибки публикации, восстановление и конкуренцию двух publisher-реплик.
 
 ### Воспроизводимая генерация
 
@@ -99,10 +104,23 @@ make generate PROTOC="$(command -v protoc)" # при необходимости 
 | `BROKER_PUBLISH_TIMEOUT`, `BROKER_COMMIT_TIMEOUT`, `BROKER_POLL_TIMEOUT` | `2s`, `2s`, `1s` |
 | `BROKER_LAG_INTERVAL` | период измерения отставания: `5s` |
 | `BROKER_MAX_PARTITIONS`, `BROKER_MAX_POLL_RECORDS` | максимум параллельных партиций и порция: `4`, `100` |
+| `PUSH_RETRY_MAX_ATTEMPTS` | попыток, включая первую: `3` |
+| `PUSH_BACKOFF_INITIAL`, `PUSH_BACKOFF_MAX` | `100ms`, `2s` |
+| `PUSH_BACKOFF_MULTIPLIER`, `PUSH_BACKOFF_JITTER` | `2.0`, `0.2` |
+| `PUSH_RATE_LIMIT_RPS`, `PUSH_RATE_LIMIT_BURST` | один общий bucket: `20`, `40` |
+| `PUSH_ATTEMPT_TIMEOUT` | бюджет одной RPC-попытки: `200ms` |
+| `BROKER_PUBLISH_ATTEMPT_TIMEOUT` | попытка публикации: `500ms` |
+| `OUTBOX_POLL_INTERVAL`, `OUTBOX_BATCH_SIZE` | период и максимум строк: `1s`, `100` |
+
+Параметры `PUSH_BACKOFF_*` и `PUSH_RETRY_MAX_ATTEMPTS` описывают один общий
+reusable retry-policy для Push и Kafka. Их префикс сохранён по контракту курса,
+это не отдельная копия алгоритма для брокера. Attempt timeout не может превышать
+общий бюджет соответствующей задачи; initial ≤ max, multiplier ≥ 1, jitter в (0,1].
 
 `SIGINT` и `SIGTERM` запускают один shutdown: закрыть оба транспорта, выполнить
 `GracefulStop` и доработать HTTP-запросы; прекратить polling и доработать текущие
-команды; остановить сканер, дать воркерам разобрать очередь, закрыть клиентов,
+команды; остановить сканер, дать воркерам разобрать очередь, остановить outbox,
+закрыть клиентов,
 телеметрию и пул БД. Все этапы делят deadline. При его исчерпании HTTP/gRPC и
 текущие фоновые вызовы отменяются принудительно. Бюджет flush брокера/телеметрии —
 не больше секунды и четверти остатка, чтобы необязательный сервис не лишил пул
@@ -177,14 +195,16 @@ Push-гейтвей теперь использует один переиспо�
 
 Событие: event_id, event_type=trip.completed, trip_id, user_id, driver_id, price,
 started_at, finished_at, occurred_at. Headers event_type, event_id (тот же UUID,
-что в JSON), content-type=application/json. UUID генерируется один раз после
-commit. Publisher ждёт broker ack с таймаутом. Ошибка логируется Error и даёт
-tripgo.events.published{result=error}, но не откатывает поездку: HTTP 200/gRPC success.
+что в JSON), content-type=application/json. UUID генерируется один раз внутри
+транзакции завершения. HTTP 200/gRPC success означает, что поездка завершена и
+событие сохранено в outbox, а не что брокер уже подтвердил его доставку. Ошибка
+вставки outbox откатывает и finish. Publisher ждёт broker ack с таймаутом;
+ошибка логируется Error и даёт tripgo.events.published{result=error}.
 
-**Где теряется событие:** процесс может упасть после commit до публикации;
-брокер может быть недоступен/не подтвердить запись до deadline. Outbox и ретраи
-приложения в ЛР4 отсутствуют. Commit БД не гарантирует доставку события; после
-таймаута исход публикации может быть неопределённым.
+**История ЛР4:** прямая публикация после commit оставляла окно потери события
+при падении процесса или недоступном брокере. В ЛР5 она удалена из usecase:
+commit БД сохраняет durable-событие для фоновой доставки. После таймаута исход
+конкретной попытки может быть неопределённым; повтор использует тот же event_id.
 
 Группа trip-service отключает autocommit. Команды одного водителя идут в одну
 партицию, внутри неё строго по порядку; разные партиции обрабатываются независимо
@@ -225,6 +245,91 @@ JSON, следующая валидная команда. Проверить д�
 [Реальная локальная проверка ЛР4](docs/lab04/live.md) описывает RPC, Push,
 формат события, W3C и работу при недоступном брокере.
 
+## Устойчивость
+
+Один экземпляр `resilience.Retry` создан контейнером и используется push-гейтвеем,
+Kafka publisher (включая DLQ) и для расчёта следующей даты outbox. Задержка перед
+повтором: `min(max, initial × multiplier^retryIndex)` с симметричным jitter
+`[1-jitter, 1+jitter]` и окончательным потолком max. `max_attempts` включает первый
+вызов. Ожидание через context-aware timer/select, без `time.Sleep`.
+
+Ретраятся только временные ошибки: таймаут, gRPC UNAVAILABLE/RESOURCE_EXHAUSTED/
+DEADLINE_EXCEEDED, HTTP 5xx/429 в общем классификаторе и временные Kafka-ошибки.
+INVALID_ARGUMENT, постоянные 4xx, ошибки валидации/прав доступа не повторяются.
+При 429 серверная Retry-After (секунды или HTTP-date) заменяет локальную задержку.
+Для gRPC учитываются также retry-after metadata, RetryInfo и grpc-retry-pushback-ms;
+отрицательный pushback запрещает повтор. Подсказка не продлевает deadline задачи.
+
+PUSH_REQUEST_TIMEOUT=1s — общий бюджет, PUSH_ATTEMPT_TIMEOUT=200ms — одна попытка.
+Три попытки по 200ms оставляют место backoff; при недостаточном остатке повтор
+не начинается. Для Kafka общий BROKER_PUBLISH_TIMEOUT=2s, попытка — 500ms. Нижний
+транспорт не должен скрыто делать неограниченные повторы поверх общей политики.
+Идентификаторы push request/event сохраняются между попытками одного вызова.
+
+Собственный token bucket общий для всех push-воркеров **и всех попыток**: мьютекс
+защищает tokens/last, токены пополняются лениво по прошедшему времени до burst.
+В фоне нет дополнительного ticker/горутин. При нехватке токена выбран **быстрый
+отказ**, а не вторая очередь ожидания: воркер освобождается, запрос завершится
+RESOURCE_EXHAUSTED, поездка снова станет кандидатом на следующем сканировании.
+Локальный throttled не ретраится внутри той же задачи. Это ограничивает усиление
+нагрузки на падающую заглушку, сохраняя общий deadline и ограниченный worker pool.
+Лимит действует на один процесс; при N репликах суммарный допустимый темп растёт N раз.
+
+Результат реальной проверки с `{"fail_rate":0.5,"latency_ms":2000}`, метрики и
+сброс заглушки описаны в [проверке ЛР5](docs/lab05/live.md). Для самостоятельного
+повтора используйте поддерживаемый admin API и обязательно сбросьте **оба** поля:
+
+```sh
+curl -fsS -X POST "$PUSH_ADMIN_URL/admin/behaviour" -H 'content-type: application/json' \
+  -d '{"fail_rate":0.5,"latency_ms":2000}'
+# провести проверку и снять метрики
+curl -fsS -X POST "$PUSH_ADMIN_URL/admin/behaviour" -H 'content-type: application/json' \
+  -d '{"fail_rate":0,"latency_ms":0}'
+```
+
+Наблюдавшиеся результаты локального прогона: с выключенным брокером finish
+ответил за **2,488 мс**, durable-событие пережило перезапуск; после возвращения
+брокера published_at был замечен через **425 мс**. В обеих нагрузочных фазах
+GET прошёл **400/400**, p95 **0,830 → 0,821 мс**. Успешные push-доставки
+**21 → 19**, включая drain. Это **не подтверждает улучшение доставки пушей**:
+прогон показывает ограниченность ожидания и доступность чтения при проблемах
+соседа, а не выигрыш успешных отправок. Подробные условия — в отчёте по ссылке.
+
+## Вариант A: Transactional Outbox
+
+В миграции 6 — таблица outbox_events по схеме курса с индексом pending. Finish
+меняет поездку, пишет историю и сериализует событие **в одной транзакции**.
+Падение между commit и первой отправкой больше не теряет событие. Ошибка
+сериализации/вставки события откатывает все три записи; прямой Kafka publish
+из бизнес-usecase отсутствует.
+
+Фоновый `worker/outbox` раз в OUTBOX_POLL_INTERVAL выбирает до OUTBOX_BATCH_SIZE
+доступных голов агрегатов через `FOR UPDATE SKIP LOCKED`. Успешный broker ack
+проставляет published_at; ошибка увеличивает attempts, сохраняет ограниченный
+last_error и отодвигает next_attempt_at через общий exponential backoff+jitter.
+Метрики результата обновляются после commit этих изменений. Строки не удаляются
+автоматически: политика retention/архивации остаётся эксплуатационной задачей.
+
+Дополнительный enqueue_order identity разрешает совпадения created_at: порядок
+по одной поездке сохраняется, пока предыдущий неопубликованный event не пройден,
+следующий не забирается другой репликой. Traceparent/tracestate сохраняются в
+отдельных столбцах, не меняя JSON-контракт события; фон продолжает исходный trace.
+Блокировки не удерживаются между тиками, но удерживаются во время broker ack;
+это простой учебный вариант, не высокопроизводительная lease-схема.
+
+Бюджет outbox-транзакции — BROKER_PUBLISH_TIMEOUT + 3 × DATABASE_QUERY_TIMEOUT.
+Перед отправкой worker резервирует два query-окна для записи результата и commit.
+Поэтому исчерпанный broker deadline **не отменяет** запись attempts/last_error/
+next_attempt_at. Когда времени на следующую отправку недостаточно, оставшиеся
+строки пачки отпускаются нетронутыми. Shutdown отменяет работу publisher:
+неподтверждённая транзакция откатится, durable-событие подберёт следующий запуск.
+
+Гарантия — **at-least-once**, не exactly-once: сбой после broker ack до фиксации
+published_at даёт повтор с тем же event_id. Консьюмеры событий должны дедуплицировать
+event_id. SKIP LOCKED предотвращает одновременную отправку одной строки двумя
+publisher-репликами, но не устраняет это окно между разными системами. При потере
+самой БД/неверном backup обещания durability также не действуют.
+
 ## Архитектура
 
 ```text
@@ -232,7 +337,8 @@ cmd/trip-service → container (ручная сборка, одна точка)
 HTTP + gRPC → одни usecase/trip/{create,get,finish} и position/{save,list} → domain/trip
 consumer/tripcommands → usecase/trip/createcommand → общий create + inbox
 usecase → узкие интерфейсы потребителя → repository/trip → infra/postgres/transaction
-finish → интерфейс publisher → infra/kafka
+finish → интерфейс outbox → repository/outbox (та же tx)
+worker/outbox → infra/kafka (shared retry) → broker
 container → infra/telemetry (SDK, slog, инструментирование HTTP/pgx)
 ```
 
@@ -283,6 +389,11 @@ collection, error.type. Старые milliseconds-гистограммы otelpgx
 | tripgo.events.published | counter; event_type, result=ok/error |
 | tripgo.commands.consumed | counter; result=ok/duplicate/dlq |
 | tripgo.consumer.lag | gauge, high watermark минус committed offsets группы |
+| tripgo.retry.attempts | counter; operation, outcome=retry/success/exhausted |
+| tripgo.ratelimit.decisions | counter; operation=push, result=allowed/throttled |
+| tripgo.outbox.pending | observable gauge из БД |
+| tripgo.outbox.published | counter; result=ok/error |
+| tripgo.outbox.age | histogram s, возраст старейшего pending-события |
 
 Логи JSON slog в stdout, LOG_LEVEL из env, service и trace_id/span_id через
 context-aware handler. Один request handled после ответа с method/route/status/
@@ -297,7 +408,21 @@ finish 1,1 мс с пятью PostgreSQL child spans. Недоступный к�
 
 ## Границы
 
-Выполнены обязательные ЛР1–4, приоритетная очередь/порционная выборка ЛР3 и W3C
-через gRPC/Kafka. HTTP-идемпотентность по Idempotency-Key, Docker-образ,
-WatchTripPositions и mutation testing не реализованы. Inbox не означает надёжную
-исходящую доставку: transactional outbox относится к ЛР5.
+Выполнены обязательные ЛР1–5 с вариантом A, приоритетная очередь/порционная выборка
+ЛР3 и W3C через gRPC/Kafka. Ветки homework/01–05 последовательно сохраняют этапы:
+HTTP/PostgreSQL → слои/observability → позиции/воркеры → gRPC/inbox/Kafka → retry/
+limiter/outbox. Старые измерения выше относятся к указанным лабораторным, а не
+к неизмеренной производительности текущей версии.
+
+HTTP-идемпотентность по Idempotency-Key, Docker-образ, WatchTripPositions,
+mutation testing, circuit breaker, cache-вариант B и WebSocket-вариант C не
+реализованы. Один shared limiter не распределён между репликами; published outbox
+и inbox требуют внешней политики хранения. События могут доставляться повторно.
+TLS/auth для локальных учебных соединений не добавлены: сервис не заявлен как
+готовый к публичному production-развёртыванию.
+
+## Материалы для защиты
+
+- [Презентация TripGo](docs/defence/TripGo.pptx).
+- [Пошаговый разбор реализации](docs/defence/Walkthrough.md).
+- [Фактический прогон ЛР5: отказ брокера, восстановление и нагрузка](docs/lab05/live.md).

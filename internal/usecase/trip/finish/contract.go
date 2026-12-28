@@ -19,11 +19,12 @@ type tripRepository interface {
 
 type txManager interface {
 	Do(context.Context, func(context.Context) error) error
+	AfterCommit(context.Context, func(context.Context))
 }
 type (
-	metrics   interface{ TripCompleted(context.Context) }
-	publisher interface {
-		PublishCompleted(context.Context, model.TripCompletedEvent) error
+	metrics interface{ TripCompleted(context.Context) }
+	outbox  interface {
+		Enqueue(context.Context, model.TripCompletedEvent) error
 	}
 	checks interface {
 		Cancel(context.Context, uuid.UUID)

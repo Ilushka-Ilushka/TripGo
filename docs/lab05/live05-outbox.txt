@@ -1,0 +1,17 @@
+Lab 05 outbox binary SHA256 8046192763a7eed19dc3abfa06541ac66697a24dfc5cfe671b20ea93d78bba88
+isolated Kafka prefix smoke04-6f557cbe8d8a4f0299a00f6b75f19ba1-
+HTTP health 200 at 0.051s; ready 200
+broker offline HTTP create 201 finish 200 2.488 ms
+after finish {'id': 'cad62def-80ab-464d-837e-046576252111', 'type': 'trip.completed', 'attempts': 0, 'published': False, 'has_error': False, 'rescheduled': False}
+failed publication {'id': 'cad62def-80ab-464d-837e-046576252111', 'type': 'trip.completed', 'attempts': 1, 'published': False, 'has_error': True, 'rescheduled': True}
+exit 0 stop 0.007s publication ERROR logs 1
+OTLP +1.155s total {"events.published:error:trip.completed": 1, "outbox.age": {"count": 2, "sum": 1.2721}, "outbox.pending": 1, "outbox.published:error": 1, "position_requests.queue.size": 0, "position_requests.workers.active": 0, "retry.attempts:exhausted:kafka": 1, "retry.attempts:kafka:retry": 2, "trips.active": 0}
+after offline process exit {'id': 'cad62def-80ab-464d-837e-046576252111', 'type': 'trip.completed', 'attempts': 1, 'published': False, 'has_error': True, 'rescheduled': True}
+HTTP health 200 at 0.051s; ready 200
+after live restart +0.425s {'id': 'cad62def-80ab-464d-837e-046576252111', 'type': 'trip.completed', 'attempts': 1, 'published': True, 'has_error': False, 'rescheduled': True}
+Redpanda trip.completed: key, event_type, event_id (UUID/body), content-type, IDs, price, times OK; partition 0 offset 0 traceparent present True
+Redpanda body identical to stored JSON, same event ID cad62def-80ab-464d-837e-046576252111
+exit 0 stop 0.007s publication ERROR logs 0
+OTLP +0.518s total {"events.published:ok:trip.completed": 1, "outbox.age": {"count": 2, "sum": 1.9128}, "outbox.pending": 0, "outbox.published:ok": 1, "position_requests.queue.size": 0, "position_requests.workers.active": 0, "retry.attempts:kafka:success": 1, "trips.active": 0}
+remaining owned trips/outbox: ['0', '0']
+temporary group and topics absent after cleanup

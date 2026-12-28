@@ -187,9 +187,9 @@ type (
 func (noChecks) Cancel(context.Context, uuid.UUID) {}
 func (noMetrics) PositionSaved(context.Context)    {}
 
-func (noMetrics) TripCreated(context.Context)                                      {}
-func (noMetrics) TripCompleted(context.Context)                                    {}
-func (noMetrics) PublishCompleted(context.Context, model.TripCompletedEvent) error { return nil }
+func (noMetrics) TripCreated(context.Context)                             {}
+func (noMetrics) TripCompleted(context.Context)                           {}
+func (noMetrics) Enqueue(context.Context, model.TripCompletedEvent) error { return nil }
 
 func TestTimestampRoundTripMatchesCreateAndFinish(t *testing.T) {
 	store, pool := testStore(t)

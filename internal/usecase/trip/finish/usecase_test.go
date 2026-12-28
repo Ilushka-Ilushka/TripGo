@@ -28,6 +28,7 @@ func TestFinish(t *testing.T) {
 		{"read failure", trip.StatusActive, failure, nil, nil, nil, failure},
 		{"save failure", trip.StatusActive, nil, failure, nil, nil, failure},
 		{"history failure", trip.StatusActive, nil, nil, failure, nil, failure},
+		{"enqueue failure", trip.StatusActive, nil, nil, nil, nil, failure},
 		{"commit failure", trip.StatusActive, nil, nil, nil, failure, failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -36,7 +37,7 @@ func TestFinish(t *testing.T) {
 			tx := NewMocktxManager(ctrl)
 			meter := NewMockmetrics(ctrl)
 			queue := NewMockchecks(ctrl)
-			events := NewMockpublisher(ctrl)
+			events := NewMockoutbox(ctrl)
 			id := uuid.New()
 			repo.EXPECT().Get(gomock.Any(), id, true).Return(model.Trip{ID: id, Status: tc.status}, tc.fetch)
 			if tc.fetch == nil && tc.status == trip.StatusActive {
@@ -51,20 +52,32 @@ func TestFinish(t *testing.T) {
 					})
 				}
 			}
+			var notify func(context.Context)
 			tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 				if err := fn(ctx); err != nil {
 					return err
+				}
+				if tc.commit == nil && notify != nil {
+					notify(ctx)
 				}
 				return tc.commit
 			})
 			if tc.want == nil {
 				queue.EXPECT().Cancel(gomock.Any(), id)
 				meter.EXPECT().TripCompleted(gomock.Any())
-				events.EXPECT().PublishCompleted(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, event model.TripCompletedEvent) error {
+			}
+			if tc.status == trip.StatusActive && tc.fetch == nil && tc.save == nil && tc.history == nil {
+				if tc.name != "enqueue failure" {
+					tx.EXPECT().AfterCommit(gomock.Any(), gomock.Any()).Do(func(_ context.Context, fn func(context.Context)) { notify = fn })
+				}
+				events.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, event model.TripCompletedEvent) error {
 					if event.TripID != id || event.EventID == uuid.Nil || event.EventType != "trip.completed" || event.FinishedAt.IsZero() || event.OccurredAt.IsZero() {
 						t.Fatalf("invalid event %#v", event)
 					}
-					return errors.New("broker unavailable")
+					if tc.name == "enqueue failure" {
+						return failure
+					}
+					return nil
 				})
 			}
 			got, err := finish.New(repo, tx, meter, queue, events, slog.New(slog.NewJSONHandler(io.Discard, nil))).Execute(context.Background(), id)

@@ -33,6 +33,9 @@ func (t *Telemetry) instruments() error {
 	t.created, t.completed = created, completed
 	t.active, t.duration = active, duration
 	t.DBTracer = newQueryTracer(t.TracerProvider, db)
+	if err := t.outbox.initInstruments(meter); err != nil {
+		return err
+	}
 	return t.positions.initInstruments(meter, opts)
 }
 

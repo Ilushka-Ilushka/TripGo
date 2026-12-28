@@ -49,7 +49,7 @@ func NewConsumer(cfg Config, handler Handler, log *slog.Logger, tracer trace.Tra
 	if err != nil {
 		return nil, err
 	}
-	pub, err := kafka.NewPublisher(cfg.PublishTimeout, tracer, meter)
+	pub, err := kafka.NewPublisher(cfg, tracer, meter)
 	if err != nil {
 		return nil, err
 	}

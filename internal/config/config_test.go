@@ -8,6 +8,9 @@ import (
 
 func validEnvironment(t *testing.T) {
 	t.Helper()
+	for name, value := range map[string]string{"PUSH_RETRY_MAX_ATTEMPTS": "3", "PUSH_BACKOFF_INITIAL": "100ms", "PUSH_BACKOFF_MAX": "2s", "PUSH_BACKOFF_MULTIPLIER": "2", "PUSH_BACKOFF_JITTER": "0.2", "PUSH_RATE_LIMIT_RPS": "20", "PUSH_RATE_LIMIT_BURST": "40", "PUSH_ATTEMPT_TIMEOUT": "200ms", "BROKER_PUBLISH_ATTEMPT_TIMEOUT": "500ms", "OUTBOX_POLL_INTERVAL": "1s", "OUTBOX_BATCH_SIZE": "100"} {
+		t.Setenv(name, value)
+	}
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
 	t.Setenv("OTEL_TRACES_SAMPLER", "parentbased_always_on")

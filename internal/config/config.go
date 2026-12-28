@@ -24,6 +24,11 @@ type Config struct {
 	MaxPartitions, MaxPollRecords                                              int
 	PositionCheckInterval, PositionStaleAfter, PushRequestTimeout              time.Duration
 	PositionWorkers, PositionQueueSize, PositionScanBatchSize                  int
+	PushAttemptTimeout, BrokerAttemptTimeout, BackoffInitial, BackoffMax       time.Duration
+	RetryMaxAttempts, PushRateBurst                                            int
+	BackoffMultiplier, BackoffJitter, PushRateRPS                              float64
+	OutboxPollInterval                                                         time.Duration
+	OutboxBatchSize                                                            int
 }
 
 func Load() (Config, error) {
@@ -107,6 +112,9 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("%s must be a positive integer", name)
 		}
 		*dst = int(n)
+	}
+	if err = c.loadResilience(); err != nil {
+		return c, err
 	}
 	return c, nil
 }

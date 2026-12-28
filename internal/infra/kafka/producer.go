@@ -30,11 +30,11 @@ func NewProducer(cfg Config, log *slog.Logger, tracer trace.Tracer, meter metric
 	if err != nil {
 		return nil, err
 	}
-	pub, err := NewPublisher(cfg.PublishTimeout, tracer, meter)
+	pub, err := NewPublisher(cfg, tracer, meter)
 	if err != nil {
 		return nil, err
 	}
-	client, err := kgo.NewClient(kgo.SeedBrokers(cfg.Brokers...), kgo.MaxBufferedRecords(256), kgo.MaxBufferedBytes(4<<20))
+	client, err := kgo.NewClient(clientOptions(cfg)...)
 	if err != nil {
 		return nil, err
 	}
