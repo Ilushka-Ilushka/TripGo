@@ -1,0 +1,63 @@
+// Package transaction provides bounded, context-bound PostgreSQL transactions.
+package transaction
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Executor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type (
+	key     *pgxpool.Pool
+	Manager struct {
+		pool    *pgxpool.Pool
+		timeout time.Duration
+	}
+)
+
+func New(pool *pgxpool.Pool, timeout time.Duration) *Manager {
+	return &Manager{pool: pool, timeout: timeout}
+}
+
+func ExecutorFrom(ctx context.Context, pool *pgxpool.Pool) Executor {
+	if tx, ok := ctx.Value(key(pool)).(pgx.Tx); ok {
+		return tx
+	}
+	return pool
+}
+
+func (m *Manager) Do(ctx context.Context, fn func(context.Context) error) (result error) {
+	if _, ok := ctx.Value(key(m.pool)).(pgx.Tx); ok {
+		return fn(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
+	tx, err := m.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), m.timeout)
+		defer stop()
+		if err := tx.Rollback(cleanup); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			result = errors.Join(result, fmt.Errorf("rollback transaction: %w", err))
+		}
+	}()
+	if err = fn(context.WithValue(ctx, key(m.pool), tx)); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit transaction: %w", err)
+	}
+	return nil
+}

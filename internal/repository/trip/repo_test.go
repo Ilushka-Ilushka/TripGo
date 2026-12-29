@@ -1,16 +1,25 @@
-package postgres
+//go:build integration
+
+package trip
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/Ilushka-Ilushka/TripGo/internal/trip"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Ilushka-Ilushka/TripGo/internal/domain/trip"
+	"github.com/Ilushka-Ilushka/TripGo/internal/infra/postgres/transaction"
+	createcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/create"
+	finishcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/finish"
 )
 
 // TEST_DATABASE_URL must point to a dedicated database with both migrations applied.
@@ -40,9 +49,13 @@ func cleanTrip(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) {
 		}
 	})
 }
+
 func TestConcurrentLifecycle(t *testing.T) {
 	store, pool := testStore(t)
-	service := trip.New(store, store)
+	tx := transaction.New(pool, 5*time.Second)
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	create := createcase.New(store, tx, noMetrics{}, log)
+	finishcase := finishcase.New(store, tx, noMetrics{}, log)
 	ctx := context.Background()
 	data := testData()
 	var wg sync.WaitGroup
@@ -54,7 +67,7 @@ func TestConcurrentLifecycle(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			v, err := service.Create(ctx, data)
+			v, err := create.Execute(ctx, data)
 			if err == nil {
 				ids <- v.ID
 			}
@@ -82,7 +95,7 @@ func TestConcurrentLifecycle(t *testing.T) {
 	start = make(chan struct{})
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); <-start; _, err := service.Finish(ctx, id); finish <- err }()
+		go func() { defer wg.Done(); <-start; _, err := finishcase.Execute(ctx, id); finish <- err }()
 	}
 	close(start)
 	wg.Wait()
@@ -91,14 +104,14 @@ func TestConcurrentLifecycle(t *testing.T) {
 	for err := range finish {
 		if err == nil {
 			success++
-		} else if !errors.Is(err, trip.ErrCompleted) {
+		} else if !errors.Is(err, trip.ErrTripCompleted) {
 			t.Fatal(err)
 		}
 	}
 	if success != 1 {
 		t.Fatalf("finish successes %d", success)
 	}
-	got, err := service.Get(ctx, id)
+	got, err := store.Get(ctx, id, false)
 	if err != nil || got.Status != "completed" || got.FinishedAt == nil {
 		t.Fatalf("get %#v %v", got, err)
 	}
@@ -107,8 +120,10 @@ func TestConcurrentLifecycle(t *testing.T) {
 		t.Fatalf("history count %d: %v", count, err)
 	}
 }
+
 func TestTransactionRollbackAndNesting(t *testing.T) {
 	store, pool := testStore(t)
+	tx := transaction.New(pool, 5*time.Second)
 	ctx := context.Background()
 	sentinel := errors.New("abort")
 	for _, panics := range []bool{false, true} {
@@ -124,8 +139,8 @@ func TestTransactionRollbackAndNesting(t *testing.T) {
 					t.Errorf("unexpected panic %v", v)
 				}
 			}()
-			err := store.Do(ctx, func(ctx context.Context) error {
-				return store.Do(ctx, func(nested context.Context) error {
+			err := tx.Do(ctx, func(ctx context.Context) error {
+				return tx.Do(ctx, func(nested context.Context) error {
 					if store.executor(ctx) != store.executor(nested) {
 						t.Fatal("nested transaction replaced executor")
 					}
@@ -143,13 +158,13 @@ func TestTransactionRollbackAndNesting(t *testing.T) {
 				t.Errorf("error = %v", err)
 			}
 		}()
-		if _, err := store.Get(ctx, id, false); !errors.Is(err, trip.ErrNotFound) {
+		if _, err := store.Get(ctx, id, false); !errors.Is(err, trip.ErrTripNotFound) {
 			t.Fatalf("rollback left trip: %v", err)
 		}
 	}
 	id := uuid.New()
 	cleanTrip(t, pool, id)
-	err := store.Do(ctx, func(ctx context.Context) error {
+	err := tx.Do(ctx, func(ctx context.Context) error {
 		if err := store.Create(ctx, trip.Trip{ID: id, Data: testData(), Status: "active", StartedAt: time.Now()}); err != nil {
 			return err
 		}
@@ -158,7 +173,58 @@ func TestTransactionRollbackAndNesting(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected second insert failure")
 	}
-	if _, err = store.Get(ctx, id, false); !errors.Is(err, trip.ErrNotFound) {
+	if _, err = store.Get(ctx, id, false); !errors.Is(err, trip.ErrTripNotFound) {
 		t.Fatalf("failed history left trip: %v", err)
+	}
+}
+
+type noMetrics struct{}
+
+func (noMetrics) TripCreated(context.Context)   {}
+func (noMetrics) TripCompleted(context.Context) {}
+
+func TestTimestampRoundTripMatchesCreateAndFinish(t *testing.T) {
+	store, pool := testStore(t)
+	ctx := context.Background()
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	tx := transaction.New(pool, 5*time.Second)
+	created, err := createcase.New(store, tx, noMetrics{}, log).Execute(ctx, testData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanTrip(t, pool, created.ID)
+	assertEqual := func(want trip.Trip) {
+		t.Helper()
+		got, err := store.Get(ctx, want.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantJSON, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotJSON, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(wantJSON) != string(gotJSON) {
+			t.Fatalf("timestamp representation changed after DB roundtrip:\n%s\n%s", wantJSON, gotJSON)
+		}
+		if got.StartedAt.Location() != time.UTC || got.StartedAt.Nanosecond()%1000 != 0 {
+			t.Fatalf("noncanonical started_at %s", got.StartedAt)
+		}
+	}
+	assertEqual(created)
+	finished, err := finishcase.New(store, tx, noMetrics{}, log).Execute(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(finished)
+	if finished.FinishedAt.Location() != time.UTC || finished.FinishedAt.Nanosecond()%1000 != 0 {
+		t.Fatalf("noncanonical finished_at %s", finished.FinishedAt)
+	}
+	count, err := store.CountActive(ctx)
+	if err != nil || count < 0 {
+		t.Fatalf("active trips %d: %v", count, err)
 	}
 }

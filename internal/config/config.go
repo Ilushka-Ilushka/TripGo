@@ -12,6 +12,7 @@ import (
 
 type Config struct {
 	HTTPAddr, DatabaseURL                                                      string
+	OTLPEndpoint, OTLPProtocol, TracesSampler, TracesSamplerArg, Version       string
 	LogLevel                                                                   slog.Level
 	ShutdownTimeout, ReadTimeout, ReadHeaderTimeout, WriteTimeout, IdleTimeout time.Duration
 	ConnectTimeout, QueryTimeout, MaxConnLifetime                              time.Duration
@@ -36,6 +37,23 @@ func Load() (Config, error) {
 	}
 	if c.DatabaseURL, err = required("DATABASE_URL"); err != nil {
 		return c, err
+	}
+	if c.OTLPEndpoint, err = required("OTEL_EXPORTER_OTLP_ENDPOINT"); err != nil {
+		return c, err
+	}
+	if c.OTLPProtocol, err = required("OTEL_EXPORTER_OTLP_PROTOCOL"); err != nil {
+		return c, err
+	}
+	if c.OTLPProtocol != "grpc" && c.OTLPProtocol != "http/protobuf" {
+		return c, fmt.Errorf("unsupported OTEL_EXPORTER_OTLP_PROTOCOL %q", c.OTLPProtocol)
+	}
+	if c.TracesSampler, err = required("OTEL_TRACES_SAMPLER"); err != nil {
+		return c, err
+	}
+	c.TracesSamplerArg = os.Getenv("OTEL_TRACES_SAMPLER_ARG")
+	c.Version = os.Getenv("SERVICE_VERSION")
+	if c.Version == "" {
+		c.Version = "dev"
 	}
 	level, err := required("LOG_LEVEL")
 	if err != nil {

@@ -1,5 +1,5 @@
-// Package postgres provides context-bound transactions and trip persistence.
-package postgres
+// Package trip persists trips through the transaction-selected PostgreSQL executor.
+package trip
 
 import (
 	"context"
@@ -7,19 +7,20 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Ilushka-Ilushka/TripGo/internal/trip"
 	sq "github.com/Masterminds/squirrel"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Ilushka-Ilushka/TripGo/internal/domain/trip"
+	"github.com/Ilushka-Ilushka/TripGo/internal/infra/postgres/transaction"
 )
 
 type executor interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
-type txKey struct{ owner *Store }
 type Store struct {
 	pool    *pgxpool.Pool
 	timeout time.Duration
@@ -28,37 +29,11 @@ type Store struct {
 func New(pool *pgxpool.Pool, timeout time.Duration) *Store {
 	return &Store{pool: pool, timeout: timeout}
 }
+
 func (s *Store) executor(ctx context.Context) executor {
-	if tx, ok := ctx.Value(txKey{s}).(pgx.Tx); ok {
-		return tx
-	}
-	return s.pool
+	return transaction.ExecutorFrom(ctx, s.pool)
 }
-func (s *Store) Do(ctx context.Context, fn func(context.Context) error) error {
-	if _, ok := ctx.Value(txKey{s}).(pgx.Tx); ok {
-		return fn(ctx)
-	}
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-	// Rollback uses an independent bounded context even when the request timed out.
-	// It also runs during panic unwinding; the original panic is not swallowed.
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
-		defer cancel()
-		_ = tx.Rollback(cleanup)
-	}()
-	if err = fn(context.WithValue(ctx, txKey{s}, tx)); err != nil {
-		return err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
-	}
-	return nil
-}
+
 func (s *Store) exec(ctx context.Context, b sq.Sqlizer) error {
 	query, args, err := b.ToSql()
 	if err != nil {
@@ -72,6 +47,7 @@ func (s *Store) exec(ctx context.Context, b sq.Sqlizer) error {
 	}
 	return nil
 }
+
 func (s *Store) Create(ctx context.Context, t trip.Trip) error {
 	b := sq.Insert("trips").
 		Columns(
@@ -92,6 +68,7 @@ func (s *Store) Create(ctx context.Context, t trip.Trip) error {
 	}
 	return err
 }
+
 func (s *Store) Get(ctx context.Context, id uuid.UUID, lock bool) (trip.Trip, error) {
 	b := sq.Select(
 		"id", "user_id", "driver_id",
@@ -117,13 +94,19 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID, lock bool) (trip.Trip, er
 		&t.Price, &t.Status, &t.StartedAt, &t.FinishedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return t, trip.ErrNotFound
+		return t, trip.ErrTripNotFound
 	}
 	if err != nil {
 		return t, fmt.Errorf("read trip: %w", err)
 	}
+	t.StartedAt = t.StartedAt.UTC()
+	if t.FinishedAt != nil {
+		at := t.FinishedAt.UTC()
+		t.FinishedAt = &at
+	}
 	return t, nil
 }
+
 func (s *Store) Complete(ctx context.Context, id uuid.UUID, at time.Time) error {
 	b := sq.Update("trips").
 		Set("status", "completed").
@@ -133,6 +116,17 @@ func (s *Store) Complete(ctx context.Context, id uuid.UUID, at time.Time) error 
 		PlaceholderFormat(sq.Dollar)
 	return s.exec(ctx, b)
 }
+
+func (s *Store) CountActive(ctx context.Context) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	var count int64
+	if err := s.executor(ctx).QueryRow(ctx, "SELECT count(*) FROM trips WHERE status = $1", trip.StatusActive).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count active trips: %w", err)
+	}
+	return count, nil
+}
+
 func (s *Store) History(ctx context.Context, id uuid.UUID, from *string, to string, at time.Time) error {
 	b := sq.Insert("trip_status_history").
 		Columns("trip_id", "from_status", "to_status", "changed_at").
