@@ -21,8 +21,11 @@ type txManager interface {
 	Do(context.Context, func(context.Context) error) error
 }
 type (
-	metrics interface{ TripCompleted(context.Context) }
-	checks  interface {
+	metrics   interface{ TripCompleted(context.Context) }
+	publisher interface {
+		PublishCompleted(context.Context, model.TripCompletedEvent) error
+	}
+	checks interface {
 		Cancel(context.Context, uuid.UUID)
 	}
 )

@@ -36,12 +36,14 @@ func (u *Usecase) Execute(ctx context.Context, data model.TripData) (model.Trip,
 		if err := u.repo.History(ctx, t.ID, nil, t.Status, t.StartedAt); err != nil {
 			return fmt.Errorf("insert initial trip history: %w", err)
 		}
+		u.tx.AfterCommit(ctx, func(ctx context.Context) {
+			u.metrics.TripCreated(ctx)
+			u.log.InfoContext(ctx, "trip created", "trip_id", t.ID.String())
+		})
 		return nil
 	})
 	if err != nil {
 		return model.Trip{}, fmt.Errorf("create trip transaction: %w", err)
 	}
-	u.metrics.TripCreated(ctx)
-	u.log.InfoContext(ctx, "trip created", "trip_id", t.ID.String())
 	return t, nil
 }

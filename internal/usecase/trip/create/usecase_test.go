@@ -31,6 +31,7 @@ func TestCreate(t *testing.T) {
 			meter := NewMockmetrics(ctrl)
 			data := model.TripData{UserID: uuid.New(), DriverID: uuid.New(), Price: 17}
 			var inserted model.Trip
+			var afterCommit func(context.Context)
 			repo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v model.Trip) error { inserted = v; return tc.insert })
 			if tc.insert == nil {
 				repo.EXPECT().History(gomock.Any(), gomock.Any(), nil, trip.StatusActive, gomock.Any()).DoAndReturn(func(_ context.Context, id uuid.UUID, _ *string, _ string, at time.Time) error {
@@ -39,10 +40,16 @@ func TestCreate(t *testing.T) {
 					}
 					return tc.history
 				})
+				if tc.history == nil {
+					tx.EXPECT().AfterCommit(gomock.Any(), gomock.Any()).Do(func(_ context.Context, fn func(context.Context)) { afterCommit = fn })
+				}
 			}
 			tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 				if err := fn(ctx); err != nil {
 					return err
+				}
+				if tc.commit == nil {
+					afterCommit(ctx)
 				}
 				return tc.commit
 			})

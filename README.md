@@ -1,15 +1,13 @@
-# TripGo — лабораторная работа 03
+# TripGo — лабораторная работа 04
 
-Сервис ведёт поездки и сохраняет маршрут в PostgreSQL. Если водитель давно
-не присылал координаты, сервис запрашивает их через Push Service.
-Модуль `github.com/Ilushka-Ilushka/TripGo`.
+Сервис поездок и маршрутов на Go 1.24.4: HTTP и gRPC над общими usecase,
+PostgreSQL, фоновые запросы координат через gRPC Push Service, Kafka-команды
+с inbox и события завершения. Модуль `github.com/Ilushka-Ilushka/TripGo`.
 
-## Запуск
+## Запуск и проверка
 
-Нужны Go 1.24.4+, `make` и установленный `tripgoctl` с рабочим Docker/Kubernetes
-окружением курса. Go-инструменты закреплены в `go.mod`, глобальная установка
-`goose` и `oapi-codegen` не нужна. Для линтера нужен `golangci-lint` v2,
-собранный Go 1.24+; проверено на v2.4.0.
+Нужны Go 1.24.4+, make, tripgoctl и окружение Docker/Kubernetes курса.
+`golangci-lint` — v2, собранный Go 1.24+ (проверено v2.4.0).
 
 ```sh
 tripgoctl cluster start
@@ -19,278 +17,287 @@ make migrate
 make run
 ```
 
-`environment.toml` включает PostgreSQL, observability и Push Service. Make задаёт локальные значения,
-не заменяя экспортированные значения, затем читает созданный `tripgoctl` файл
-`.env`. Явные аргументы `make NAME=value` имеют наивысший приоритет.
-Не заменяйте адрес из `.env` примером. При запуске без Make экспортируйте все
-переменные самостоятельно; приложение не читает dotenv и не подставляет defaults.
-При недоступной базе или неверной конфигурации процесс завершается с ошибкой.
-Миграции запускаются отдельно, сервис схему не меняет.
+Окружение ЛР4 включает PostgreSQL, observability, Push Service и Redpanda.
+Make задаёт локальные defaults, не заменяя экспортированные значения, затем
+читает `.env` от tripgoctl. Явные аргументы make имеют наивысший приоритет.
+Не заменяйте адреса из `.env` примерами. При запуске без Make экспортируйте
+переменные самостоятельно; приложение не читает dotenv. Миграции запускаются
+отдельно, сервис схему не меняет. Недоступность БД или неверный конфиг — ошибка
+старта; недоступность брокера/коллектора не отключает HTTP и gRPC.
 
 ```sh
 make build
-make test                 # unit: -race -count=2, покрытие каждого пакета и итог
-make vet
-make lint                 # обязательный набор golangci-lint v2 и проверки слоёв
-make generate             # OpenAPI + соседние mocks_test.go через go:generate
-make migrate-down         # откат одной миграции; дважды для возврата к ЛР2
+make generate             # OpenAPI + protobuf + соседние gomock-файлы
+make lint                 # обязательный набор линтеров, gofumpt/gci, depguard
+make test                 # -race -count=2, покрытие каждого пакета и итог
+make test-integration     # -race -count=2, реальные PostgreSQL и брокер
+make migrate-down         # откат последней миграции: inbox ЛР4
 ```
 
-Для интеграционных тестов нужна отдельная тестовая БД с применёнными миграциями:
+Для интеграционных тестов экспортируйте `TEST_DATABASE_URL` отдельной БД с
+применёнными миграциями и `BROKER_BROKERS` тестового брокера:
 
 ```sh
 make migrate DATABASE_URL="$TEST_DATABASE_URL"
-TEST_DATABASE_URL="$TEST_DATABASE_URL" make test-integration
+TEST_DATABASE_URL="$TEST_DATABASE_URL" BROKER_BROKERS="$BROKER_BROKERS" make test-integration
 ```
 
-Тесты создают случайные UUID и удаляют только свои поездки. Проверяют 20
-конкурентных созданий, два конкурентных завершения, журнал, rollback при ошибке
-второй вставки и панике, вложенную транзакцию, неизменность времени после чтения
-из БД. Для координат проверяют откат обеих записей после SQL-ошибки, запоздалые
-точки, сортировку и границы порций при совпадении времён. Интеграционные тесты
-отделены тегом `integration`. Unit-тесты используют
-сгенерированный `gomock`: успехи и ошибки usecase, валидация, переход состояния,
-единый маппер и хендлеры через `httptest`. Внешний коллектор для `make test` не
-нужен: сигналы проверяются in-memory reader/exporter. Проверено покрытие домена
-и каждого usecase 100% (минимум задания — 50%). Кеши Go и отчёт покрытия находятся
-в игнорируемом `.cache/`.
+Тесты отделены тегом `integration`, создают уникальные UUID/топики/группы и удаляют
+только свои данные. Без broker env пропускается broker→DB тест, но не проверки
+репозитория. Unit-тесты не требуют внешних сервисов: gomock генерируется через
+`go:generate` в соседние `mocks_test.go`, OTel проверяется in-memory reader/exporter.
+Проверяются конкурентные создания/завершения, rollback поездки и истории, позиции,
+вложенные транзакции, конкурентные повторы inbox и отсутствие ложной метрики после
+rollback. Broker→DB тест проверяет валидную команду, дубль, битый JSON и следующую
+валидную команду, DLQ и durable offset. Минимум покрытия domain/usecase — 50%,
+актуальные проценты печатает `make test`. Кеши и coverage лежат в `.cache/`.
+
+### Воспроизводимая генерация
+
+Go-инструменты закреплены в `go.mod`: oapi-codegen, goose, protoc-gen-go 1.36.6 и
+protoc-gen-go-grpc 1.5.1. Make автоматически загружает protoc 29.3 для Linux x86_64
+с проверкой SHA-256; нужны curl, sha256sum, unzip. На других платформах установите
+protoc 29.3 со стандартными include-файлами:
+
+```sh
+make generate PROTOC="$(command -v protoc)" # при необходимости PROTO_INCLUDE=/path/to/include
+```
+
+Генерируются оба proto-файла. Неизменяемый опубликованный `push.proto` скопирован
+из курса; mapping параметрами protoc перенаправляет Go-импорты в
+`internal/generated`, не меняя опубликованную схему. JSON/OpenAPI-контракты курса
+не редактируются. Зависимости franz-go 1.18.1, OTel 1.35/otelgrpc 0.60, gRPC 1.72.2
+совместимы с Go 1.24; генерация не устанавливает latest-версии.
 
 ## Конфигурация
 
-Обязательные переменные перечислены ниже; `OTEL_TRACES_SAMPLER_ARG` требуется
-для ratio-сэмплеров, `SERVICE_VERSION` по умолчанию `dev`. Значения для локального
-запуска есть в `.env.example`.
+Обязательные env перечислены ниже. `SERVICE_VERSION` по умолчанию dev;
+`OTEL_TRACES_SAMPLER_ARG` нужен для ratio-сэмплеров. Полный безопасный пример —
+`.env.example`. Все длительности положительные, размеры очередей/порций больше 0.
 
-| Переменная | Назначение | Пример |
+| Переменная | Назначение / локальный пример |
+|---|---|
+| `HTTP_ADDR`, `GRPC_ADDR` | listener: `:8080`, `:9091` |
+| `LOG_LEVEL` | slog: `info` |
+| `SHUTDOWN_TIMEOUT` | общий бюджет: `10s` |
+| `HTTP_READ_TIMEOUT`, `HTTP_READ_HEADER_TIMEOUT` | `10s`, `3s` |
+| `HTTP_WRITE_TIMEOUT`, `HTTP_IDLE_TIMEOUT` | `15s`, `60s` |
+| `DATABASE_URL` | DSN из connect |
+| `DATABASE_MAX_CONNS`, `DATABASE_MIN_CONNS` | `10`, `2`; min ≤ max, max > 0 |
+| `DATABASE_MAX_CONN_LIFETIME` | `30m` |
+| `DATABASE_CONNECT_TIMEOUT`, `DATABASE_QUERY_TIMEOUT` | `5s`, `3s` (последний также бюджет транзакции) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | коллектор из connect |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` / `http/protobuf` |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `parentbased_always_on`, `1` |
+| `SERVICE_VERSION` | версия OTel resource, `dev` |
+| `POSITION_CHECK_INTERVAL`, `POSITION_STALE_AFTER` | `30s`, `60s` |
+| `POSITION_WORKERS`, `POSITION_QUEUE_SIZE`, `POSITION_SCAN_BATCH_SIZE` | `4`, `100`, `100` |
+| `PUSH_GRPC_ADDR`, `PUSH_REQUEST_TIMEOUT` | адрес из connect, `1s` |
+| `BROKER_BROKERS` | брокеры через запятую из connect |
+| `TRIP_EVENTS_TOPIC`, `TRIP_COMMANDS_TOPIC`, `TRIP_COMMANDS_DLQ_TOPIC` | `trip.events.v1`, `trip.commands.v1`, `trip.commands.v1.dlq` |
+| `CONSUMER_GROUP` | `trip-service` |
+| `BROKER_PUBLISH_TIMEOUT`, `BROKER_COMMIT_TIMEOUT`, `BROKER_POLL_TIMEOUT` | `2s`, `2s`, `1s` |
+| `BROKER_LAG_INTERVAL` | период измерения отставания: `5s` |
+| `BROKER_MAX_PARTITIONS`, `BROKER_MAX_POLL_RECORDS` | максимум параллельных партиций и порция: `4`, `100` |
+
+`SIGINT` и `SIGTERM` запускают один shutdown: закрыть оба транспорта, выполнить
+`GracefulStop` и доработать HTTP-запросы; прекратить polling и доработать текущие
+команды; остановить сканер, дать воркерам разобрать очередь, закрыть клиентов,
+телеметрию и пул БД. Все этапы делят deadline. При его исчерпании HTTP/gRPC и
+текущие фоновые вызовы отменяются принудительно. Бюджет flush брокера/телеметрии —
+не больше секунды и четверти остатка, чтобы необязательный сервис не лишил пул
+времени закрыться. Ошибка flush — Warn/потеря буфера, не ошибка завершения.
+Метрики останавливаются до пула, так как gauge читает БД.
+
+## HTTP и gRPC
+
+| HTTP | gRPC `tripgo.trip.v1.TripService` |
+|---|---|
+| POST `/api/v1/trips` → 201 + Location | `CreateTrip` |
+| GET `/api/v1/trips/{tripId}` | `GetTrip` |
+| POST `/api/v1/trips/{tripId}/finish` | `FinishTrip` |
+| POST `/api/v1/trips/{tripId}/positions` → 201 | `AddPosition` |
+| GET `/api/v1/trips/{tripId}/positions` → `{"positions":[]}` | `ListPositions` |
+
+HTTP остаётся. gRPC включает recover, логирование, трассировку и метрики, health
+и reflection. Proto-конвертация и единый gRPC-маппер не проникают в домен.
+
+| Доменная ошибка | gRPC | HTTP |
 |---|---|---|
-| `HTTP_ADDR` | адрес HTTP listener | `:8080` |
-| `LOG_LEVEL` | уровень slog | `info` |
-| `SHUTDOWN_TIMEOUT` | бюджет остановки | `10s` |
-| `HTTP_READ_TIMEOUT` | чтение запроса | `10s` |
-| `HTTP_READ_HEADER_TIMEOUT` | чтение заголовков | `3s` |
-| `HTTP_WRITE_TIMEOUT` | запись ответа | `15s` |
-| `HTTP_IDLE_TIMEOUT` | keep-alive | `60s` |
-| `DATABASE_URL` | DSN PostgreSQL из tripgoctl | см. `.env` |
-| `DATABASE_MAX_CONNS` | максимум соединений, больше нуля | `10` |
-| `DATABASE_MIN_CONNS` | минимум, не больше максимума | `2` |
-| `DATABASE_MAX_CONN_LIFETIME` | время жизни соединения | `30m` |
-| `DATABASE_CONNECT_TIMEOUT` | подключение и стартовый ping | `5s` |
-| `DATABASE_QUERY_TIMEOUT` | запрос и общий бюджет транзакции | `3s` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | коллектор из tripgoctl connect | `http://localhost:4317` |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | транспорт OTLP | `grpc` или `http/protobuf` |
-| `OTEL_TRACES_SAMPLER` | always_on/off, traceidratio, parentbased-варианты | `parentbased_always_on` |
-| `OTEL_TRACES_SAMPLER_ARG` | доля для ratio, 0..1 | `1` |
-| `SERVICE_VERSION` | версия в OTel resource | `dev` |
-
-Таймауты должны быть положительными. У `SIGINT` и `SIGTERM` один путь остановки:
-закрыть listener, дождаться запросов, остановить сканер, дать воркерам разобрать
-очередь, закрыть клиент пушей, остановить экспорт телеметрии и закрыть пул БД.
-Если общий срок истёк, воркеры отменяют текущие запросы и прекращают разбор
-очереди. Следующий запуск снова найдёт поездки без свежих координат в БД.
-Сбор метрик останавливается до пула, так как gauge читает БД. Экспорт получает
-не больше секунды и четверти оставшегося бюджета. Недоступный коллектор означает
-предупреждение и потерю буфера, но не ошибку завершения и не блокировку пула.
-Это проверено и тестом, и живым запуском: при выключенном коллекторе, работающей
-БД и бюджете 4 секунды все API-запросы прошли, SIGTERM завершился с кодом 0 за
-1 секунду. При исчерпании общего бюджета HTTP-соединения закрываются
-принудительно, процесс возвращает ошибку.
-
-## HTTP
-
-- `POST /api/v1/trips` → `201`, `Location` и поездка;
-- `GET /api/v1/trips/{tripId}` → `200` или `404`;
-- `POST /api/v1/trips/{tripId}/finish` → `200`, повтор → `409 trip_completed`;
-- `POST /api/v1/trips/{tripId}/positions` → `201`, для завершённой → `409 trip_completed`;
-- `GET /api/v1/trips/{tripId}/positions` → `200` и объект `{"positions":[...]}` или `404`;
-- `GET /health` → `200`, без доступа к БД;
-- `GET /ready` → `200` или `503`, с ограниченным по времени ping.
-
-Тело создания — по неизменённому контракту в `contracts/openapi/`.
-Проверяются обязательные поля, UUID (включая запрет нулевых user/driver UUID),
-диапазоны координат, неотрицательная целочисленная цена, отсутствие неизвестных
-полей и лимит тела 1 MiB. Ошибки API — `application/problem+json`, внутренние
-ошибки доступны только в логах. Health/readiness всегда используют JSON.
-
-Координаты принимаются в диапазонах `[-90, 90]` и `[-180, 180]`. Время записи
-устройства — RFC 3339, максимум на минуту впереди сервера. Маршрут доступен
-и после завершения поездки. Точки упорядочены по `(recorded_at, id)`, без
-пагинации. У поездки без точек ответ `{"positions":[]}`.
+| валидация | INVALID_ARGUMENT | 400 invalid_request |
+| поездка не найдена | NOT_FOUND | 404 trip_not_found |
+| поездка завершена | FAILED_PRECONDITION | 409 trip_completed |
+| водитель занят | ALREADY_EXISTS | 409 driver_busy |
+| внутренняя | INTERNAL без деталей | 500 internal_error |
 
 ```sh
-# TRIP_ID — id активной поездки из POST /api/v1/trips
-url="http://localhost:8080/api/v1/trips/$TRIP_ID/positions"
-curl -fsS "$url" -H 'Content-Type: application/json' \
-  -d "{\"coordinates\":{\"latitude\":59.93,\"longitude\":30.33},\"recorded_at\":\"$(date -u +%FT%TZ)\"}"
-curl -fsS "$url"
+grpcurl -plaintext localhost:9091 list
+grpcurl -plaintext -d '{"trip_id":"YOUR_TRIP_ID"}' localhost:9091 tripgo.trip.v1.TripService/GetTrip
 ```
 
-## Опрос устаревших поездок
+UUID user/driver не нулевые, цена — неотрицательное int64, координаты — диапазоны
+[-90,90]/[-180,180]. Время позиции — не более минуты впереди сервера. HTTP строго
+проверяет обязательные/неизвестные поля и лимит 1 MiB; ошибки RFC9457 в
+application/problem+json без SQL/внутреннего текста. GET /health не ходит в БД,
+GET /ready ограниченно проверяет её (503 при недоступности).
+Маршрут доступен после завершения, отсортирован по (recorded_at,id). Запись точки
+и GREATEST(last_position_at,recorded_at) атомарны с блокировкой той же строки, что
+использует finish. Запоздалые точки не сдвигают freshness назад. Время в UTC с
+микросекундами до записи, поэтому JSON команды совпадает с последующим GET.
+
+## Фоновые запросы координат
+
+Сканер по тикеру выбирает только active-поездки с устаревшим
+COALESCE(last_position_at,started_at), порциями по (last_seen_at,id), без OFFSET.
+Миграция 4 создаёт частичный индекс CONCURRENTLY вне транзакции:
+[EXPLAIN-скрипт](docs/lab03/explain.sql), [оба плана](docs/lab03/explain.txt).
+Очередь ограниченная и приоритетная: самая давняя поездка обслуживается первой;
+при переполнении более давняя вытесняет самую свежую, иначе отклоняется новая.
+Сканер пишет Warn/dropped и прекращает обход при переполнении. Одновременный
+повтор одной поездки не допускается, после commit точки/finish задача отменяется.
+Доставленный пуш отозвать нельзя; дедупликация действует в пределах процесса.
+Без новой точки поездка снова подходит на следующем тике. Отправка без ретраев.
+
+Push-гейтвей теперь использует один переиспользуемый gRPC channel, вызов SendPush
+с таймаутом PUSH_REQUEST_TIMEOUT. RequestPosition(ctx, model.StaleTrip) не изменён:
+воркеры и их тесты остались прежними. HTTP-реализация удалена, PUSH_HTTP_URL больше
+не требуется. UNAVAILABLE/DEADLINE_EXCEEDED/RESOURCE_EXHAUSTED различаются в логах
+и rpc.client.duration. [Нагрузочная проверка ЛР3](docs/lab03/load.md): при задержке
+заглушки 500 мс 400 запросов чтения вернули 200, p95 0,928 мс на loopback.
+
+## Kafka: события, inbox, DLQ
+
+[Контракты JSON и примеры](contracts/events/README.md).
+
+| Топик | Ключ | Назначение |
+|---|---|---|
+| trip.events.v1 | trip_id | JSON TripCompletedEvent |
+| trip.commands.v1 | driver_id | JSON CreateTripCommand |
+| trip.commands.v1.dlq | исходный ключ | исходное сообщение с диагностикой |
+
+Событие: event_id, event_type=trip.completed, trip_id, user_id, driver_id, price,
+started_at, finished_at, occurred_at. Headers event_type, event_id (тот же UUID,
+что в JSON), content-type=application/json. UUID генерируется один раз после
+commit. Publisher ждёт broker ack с таймаутом. Ошибка логируется Error и даёт
+tripgo.events.published{result=error}, но не откатывает поездку: HTTP 200/gRPC success.
+
+**Где теряется событие:** процесс может упасть после commit до публикации;
+брокер может быть недоступен/не подтвердить запись до deadline. Outbox и ретраи
+приложения в ЛР4 отсутствуют. Commit БД не гарантирует доставку события; после
+таймаута исход публикации может быть неопределённым.
+
+Группа trip-service отключает autocommit. Команды одного водителя идут в одну
+партицию, внутри неё строго по порядку; разные партиции обрабатываются независимо
+с ограниченным параллелизмом и конечной порцией polling.
 
 ```text
-PostgreSQL → сканер по тикеру → приоритетная очередь → воркеры → Push Service
-                                      ↑ отмена после commit
-                         POST positions / POST finish
+JSON → валидация → TxManager: advisory xact lock(command_id) → inbox lookup
+  ├ уже обработан → duplicate, без новой поездки
+  └ новый → общий create usecase → trip + history + processed_commands → commit
+→ manual offset commit
+любая ошибка → подтверждённая публикация в DLQ → manual offset commit
+ошибка DLQ/commit → не двигать offset, переподключиться с durable offset
 ```
 
-| Переменная | Назначение | По умолчанию в Make |
-|---|---|---|
-| `POSITION_CHECK_INTERVAL` | период сканирования | `30s` |
-| `POSITION_STALE_AFTER` | сколько ждать координату | `60s` |
-| `POSITION_SCAN_BATCH_SIZE` | строк в одной выборке | `100` |
-| `POSITION_QUEUE_SIZE` | мест в очереди без учёта выполняемых задач | `100` |
-| `POSITION_WORKERS` | число параллельных обработчиков | `4` |
-| `PUSH_HTTP_URL` | базовый адрес заглушки | из `.env` от `tripgoctl connect` |
-| `PUSH_REQUEST_TIMEOUT` | таймаут одной попытки | `1s` |
+Неизвестные поля команды игнорируются для совместимости. Отсутствие/null, неверные
+типы и несколько JSON-документов не принимаются: цена/координата 0 валидны,
+отсутствующие цена/координата — нет. Новый command_id для занятого водителя —
+ошибка и DLQ, а тот же command_id — штатный duplicate.
 
-Один сканер читает только активные поездки. PostgreSQL сравнивает
-`COALESCE(last_position_at, started_at)` с `now() - POSITION_STALE_AFTER`.
-Частичный индекс по этому выражению и `id` задаёт порядок от самых давних
-и позволяет продолжить чтение строго после последней пары без `OFFSET`.
-Миграция 4 строит индекс `CONCURRENTLY` вне транзакции. Проверка на 20 000 строк:
-[скрипт для psql](docs/lab03/explain.sql) и [оба плана](docs/lab03/explain.txt).
+Inbox — processed_commands (миграция 5). trip_id — FK, поэтому запись inbox идёт
+после поездки, но в одной транзакции. Advisory lock до lookup сериализует повторы;
+хеш-коллизия лишь задержит другую команду, не подменит её UUID. Создание использует
+тот же usecase, что HTTP/gRPC. Его лог/метрика отложены через AfterCommit до
+внешнего commit; rollback inbox не создаёт ложного успешного события. Это причина
+изменения create usecase в ЛР4; замена push-гейтвея бизнес-логику не меняла.
+Сбой после commit БД до commit offset даёт повторную доставку, поглощаемую inbox.
 
-Вместо FIFO используется ограниченная приоритетная очередь. Воркер берёт самую
-давнюю поездку независимо от номера тика. При переполнении более давняя вытесняет
-самую свежую, иначе отклоняется новая. Сканер пишет `Warn`, увеличивает `dropped`
-и заканчивает обход. Если очередь заполнилась на границе порций, следующую порцию
-не читает. Воркер отправляет одну команду `REQUEST_POSITION` водителю, без ретраев.
-До окончания обработки повторно поставить ту же поездку нельзя. Время отправки
-не сохраняется: без новой координаты поездка снова подходит на следующем тике.
-Проверить отправку можно через `tripgoctl environment logs push-service`.
+DLQ сохраняет исходные key/value/headers и добавляет dlq.reason, dlq.error,
+dlq.original_topic, dlq.original_partition, dlq.original_offset, dlq.occurred_at.
+Отправка логируется Error. До подтверждения DLQ offset не коммитится; при сбое
+не коммитятся и последующие сообщения той же партиции. Бизнес-ретраев нет;
+переподключение к брокеру и повтор неподтверждённой доставки — гарантия at-least-once,
+не exactly-once. Топики создаёт окружение, не приложение.
 
-Сохранение координаты и завершение поездки используют одну блокировку строки
-`FOR UPDATE`. Вставка точки и `GREATEST(last_position_at, recorded_at)` идут
-в одной транзакции: опоздавшая точка попадёт в маршрут, но не сдвинет время назад.
-Только после commit сервис удаляет ожидающую задачу и отменяет контекст уже
-начатого запроса. Доставленный пуш отозвать нельзя. До конца текущего обхода
-сканер также пропускает этот `id`, даже если запрос в БД увидел старую версию.
-Дедупликация действует в пределах процесса.
-
-В [нагрузочной проверке](docs/lab03/load.md) на 200 поездках с задержкой заглушки
-500 мс все 400 запросов чтения вернули `200`, p95 составил 0,928 мс на loopback.
-
-## Решения
-
-- **Read committed**: PostgreSQL блокирует строку при `SELECT FOR UPDATE` для
-  завершения, поэтому второй конкурентный finish видит уже завершённую поездку.
-  Serializable здесь не нужен: инвариант водителя закреплён уникальным индексом.
-- Частичный уникальный индекс `trips_one_active_driver_idx` разрешает только
-  одну `active` поездку водителя. Распознаётся SQLSTATE `23505` именно этого
-  индекса, другие ошибки целостности не маскируются как `driver_busy`.
-- `Do` хранит транзакцию в приватном context key, привязанном к экземпляру пула.
-  Репозитории выбирают транзакцию из контекста либо пул. Вложенный `Do` использует
-  ту же транзакцию (без savepoint). Ошибка должна возвращаться вызывающему коду.
-  Commit выполняется только после успешного callback; defer делает rollback при
-  ошибке и панике с отдельным ограниченным контекстом, не подавляя панику.
-- Создание и завершение записывают поездку и историю в одной транзакции.
-  В бизнес-коде нет импортов pgx и знаний о пуле.
-- Время создания и завершения нормализуется в UTC с точностью до микросекунды
-  до записи. Чтение также возвращает UTC: JSON сразу после команды совпадает с
-  последующим GET, несмотря на округление PostgreSQL и локальную временную зону.
-- Генерация находится в `api/`, как требует раздел структуры conventions.
-  YAML курса не редактируется; фильтр операций лежит в конфигурации генератора.
-  OpenAPI используется также для валидации входящих запросов.
-- `last_position_at` в ответах GET и finish равен максимальному времени записи
-  координаты, до первой точки возвращается `null`.
+Проверка в Redpanda Console (URL из connect): валидная команда, её дубль, битый
+JSON, следующая валидная команда. Проверить две поездки, один duplicate и DLQ
+с headers; лаг группы должен уйти в ноль. Снимок DLQ приложить к PR.
+[Реальная локальная проверка ЛР4](docs/lab04/live.md) описывает RPC, Push,
+формат события, W3C и работу при недоступном брокере.
 
 ## Архитектура
 
 ```text
 cmd/trip-service → container (ручная сборка, одна точка)
-HTTP/trip/{create,get,finish} → usecase/trip/{create,get,finish} → domain/trip
-HTTP/position/{save,list}     → usecase/position/{save,list}     → domain/trip
-                                           ↓ интерфейсы потребителя
-                                  repository/trip → infra/postgres/transaction
-container → infra/telemetry (OTel, slog, инструментирование пула и HTTP)
+HTTP + gRPC → одни usecase/trip/{create,get,finish} и position/{save,list} → domain/trip
+consumer/tripcommands → usecase/trip/createcommand → общий create + inbox
+usecase → узкие интерфейсы потребителя → repository/trip → infra/postgres/transaction
+finish → интерфейс publisher → infra/kafka
+container → infra/telemetry (SDK, slog, инструментирование HTTP/pgx)
 ```
 
-- У каждого действия свой пакет хендлера и usecase, свой `contract.go` с узкими
-  неэкспортируемыми интерфейсами. Моки генерируются рядом в `mocks_test.go`,
-  отдельного общего пакета mocks нет. Logger и бизнес-счётчики передаются явно.
-- `domain/trip` содержит модель, валидацию, ошибки и `Finish`: ни pgx, ни HTTP,
-  ни OTel. `model` даёт этим же типам межслойные имена без второй модели состояния.
-- `http/domainerror` — единственное место перевода доменных ошибок в Problem.
-  SQL и внутренний текст не попадают в ответ. Инфраструктурные ошибки оборачиваются
-  с контекстом; usecase не знает конкретный репозиторий и транспорт.
-- `container` создаёт конкретные зависимости, регистрирует активный gauge,
-  передаёт `otelpgx`-tracer пулу и оборачивает роутер middleware. `main` только
-  читает env, запускает приложение и обрабатывает сигналы.
-- Отступления от иллюстративного дерева задания: кодогенерация остаётся в `api/`
-  согласно общим conventions; обёртки HTTP наблюдаемости находятся рядом с SDK в
-  `infra/telemetry` и подключаются контейнером, а не импортируются транспортом;
-  в репозитории запросы поездок и координат разделены по файлам.
-- `.golangci.yml` сохраняет весь обязательный набор линтеров, gofumpt/gci,
-  запрещает инфраструктуру в домене/usecase и repo/infra в HTTP через depguard.
+Интерфейсы объявлены в contract.go потребителя; рядом сгенерированные mocks_test.go.
+Домен не импортирует HTTP/pgx/OTel, protobuf/Kafka не проникают в usecase; depguard
+проверяет границы, включая запрет repo/infra в HTTP и gRPC. Единые мапперы ошибок
+по одному на транспорт. Container создаёт конкретные зависимости, main только
+читает env, запускает и обрабатывает сигналы. Generated OpenAPI остаётся в api/
+по conventions, protobuf — internal/generated. Наблюдаемость HTTP лежит рядом
+с SDK в infra/telemetry и подключается контейнером, а не транспортом.
+
+Read committed + SELECT FOR UPDATE сериализуют finish/positions. Частичный
+уникальный индекс trips_one_active_driver_idx гарантирует одного active водителя;
+только 23505 именно этого индекса переводится в driver_busy. Вложенный Do использует
+ту же tx; callback-ошибка должна вернуться вызывающему. Rollback при ошибке/панике
+ограничен независимым контекстом, паника не подавляется.
 
 ## Наблюдаемость
 
-Все сигналы идут по OTLP в коллектор; прямых клиентов Prometheus/Jaeger нет.
-Resource: `service.name=trip-service`, `service.namespace=tripgo`, версия сборки,
-`deployment.environment=local`. Контекст распространяется через W3C TraceContext.
+OTel SDK отправляет OTLP в коллектор; прямых клиентов Jaeger/Prometheus нет.
+Resource: service.name=trip-service, namespace=tripgo, service.version из env,
+deployment.environment=local. W3C TraceContext через gRPC metadata/Kafka headers:
+publish-спан создаётся до injection, consume извлекает контекст и продолжает трейс
+до SQL. Воркеры координат начинают trace со span link на сканирование.
 
-Цепочка фиксирована: **Recover → Tracing → Logging → Metrics → router**.
-Паника откладывается до внешнего Recover; финализация ответа, логов и метрик
-использует общее состояние запроса. Поэтому даже после частичной записи ответа
-паника даёт один корректный 500, завершённый error-span и decrement active_requests.
-Шаблон маршрута определяется до обработки, значения tripId не становятся метками.
-Имя HTTP-спана — `METHOD /route/{tripId}`. Запросы БД получают дочерние спаны
-на уровне пула, с `db.operation.name`, `db.collection.name`, `error.type`.
+HTTP-цепочка Recover → Tracing → Logging → Metrics → router. Буфер ответа и общее
+состояние обеспечивают один 500, корректный error-span/метрики даже при панике
+после частичной записи. Шаблон маршрута определяется до обработки, UUID не попадает
+в labels. Span — METHOD /route/{tripId}; каждый SQL — дочерний span с operation,
+collection, error.type. Старые milliseconds-гистограммы otelpgx/otelhttp/otelgrpc
+не дублируют канонические метрики в секундах. Параметры SQL не собираются.
 
-| Метрика | Тип, единица | Атрибуты |
-|---|---|---|
-| `http.server.request.duration` | histogram, s | `http.request.method`, `http.route`, `http.response.status_code` |
-| `http.server.active_requests` | up-down counter | `http.request.method`, `http.route` |
-| `db.client.operation.duration` | histogram, s | `db.operation.name`, `db.collection.name`, `error.type` |
-| `tripgo.trips.created` | counter | — |
-| `tripgo.trips.completed` | counter | — |
-| `tripgo.trips.active` | observable gauge | — |
-| `tripgo.positions.saved` | counter | — |
-| `tripgo.stale_checks` | counter | `result`: queued, duplicate, dropped |
-| `tripgo.stale_checks.rows_read` | histogram, строк за тик | — |
-| `tripgo.position_requests.queue.size` | observable gauge | — |
-| `tripgo.position_requests.workers.active` | observable gauge | — |
-| `tripgo.position_requests` | counter | `result`: success, error, cancelled |
-| `tripgo.position_requests.duration` | histogram, s | `result` фактического вызова |
+| Метрика | Тип / атрибуты |
+|---|---|
+| http.server.request.duration | histogram s; http.request.method, http.route, http.response.status_code |
+| http.server.active_requests | up-down counter; method, route |
+| db.client.operation.duration | histogram s; db.operation.name, db.collection.name, error.type |
+| tripgo.trips.created/completed | counters без labels, после commit |
+| tripgo.trips.active | gauge, bounded запрос к БД |
+| tripgo.positions.saved | counter |
+| tripgo.stale_checks | counter result=queued/duplicate/dropped |
+| tripgo.stale_checks.rows_read | histogram строк за тик |
+| tripgo.position_requests.queue.size/workers.active | gauges |
+| tripgo.position_requests | counter result=success/error/cancelled |
+| tripgo.position_requests.duration | histogram s; result фактического вызова |
+| rpc.server.duration, rpc.client.duration | histogram s; rpc.method, rpc.grpc.status_code |
+| messaging.publish.duration | histogram s; messaging.destination.name |
+| tripgo.events.published | counter; event_type, result=ok/error |
+| tripgo.commands.consumed | counter; result=ok/duplicate/dlq |
+| tripgo.consumer.lag | gauge, high watermark минус committed offsets группы |
 
-Воркер начинает новый трейс со ссылкой на спан сканирования. HTTP-вызов Push
-Service — дочерний спан воркера. Отменённые до отправки задачи учитываются
-в счётчике, но не добавляют нулевую длительность в гистограмму.
+Логи JSON slog в stdout, LOG_LEVEL из env, service и trace_id/span_id через
+context-aware handler. Один request handled после ответа с method/route/status/
+duration_ms: 2xx/4xx Info, 5xx Error. Бизнес-события отдельно после commit.
+Тела, секреты и персональные данные не логируются.
 
-Счётчики команд увеличиваются только после commit. Gauge считает сохранённые
-active-поездки ограниченным запросом, поэтому переживает рестарт и учитывает другие
-инстансы. Обёртка otelpgx исправляет несовпадение старой библиотеки с каталогом:
-каноническая DB histogram пишет секунды и нужные атрибуты, исходная histogram в
-миллисекундах отключена. Параметры SQL не собираются. HTTP-инструментирование
-также не дублирует duration из otelhttp.
+[Jaeger ЛР2](docs/lab02/jaeger.png) и [Grafana ЛР2](docs/lab02/grafana.png) — реальные
+снимки локального OTLP→Jaeger/Prometheus/Grafana, временный custom dashboard:
+12 HTTP-запросов (6×200, 2×201, 4×409), две созданные/завершённые поездки;
+finish 1,1 мс с пятью PostgreSQL child spans. Недоступный коллектор также проверен:
+все API-запросы работают, при бюджете 4s SIGTERM завершается кодом 0 за 1s.
 
-Логи — JSON `slog` в stdout; service, trace_id/span_id добавляет context-aware
-handler. Middleware пишет одну строку `request handled` после ответа с method,
-route, status, duration_ms; 2xx/4xx — Info, 5xx — Error. Создание/завершение поездки
-логируются отдельно после commit. Тела и персональные данные не логируются.
+## Границы
 
-Проверка с окружением курса:
-
-1. `tripgoctl environment start && tripgoctl connect`, затем `make run`.
-2. Создать и завершить поездку по контракту. Взять trace_id из лога.
-3. В Jaeger по URL из connect найти этот trace_id и вложенные SQL-спаны.
-4. В Grafana проверить `http_server_request_duration` и `tripgo_trips_created`.
-5. Снять скриншоты Jaeger/Grafana для PR. In-memory тесты не заменяют эти снимки.
-6. Выключить коллектор: ручки продолжают отвечать, остановка остаётся ограниченной.
-
-### Проверенные скриншоты
-
-Проверен настоящий локальный путь **OTLP → Jaeger / Prometheus / Grafana**.
-Для демонстрации в Grafana использован временный пользовательский dashboard.
-Два запуска сценария дали 12 HTTP-запросов: 6 ответов `200`, 2 ответа `201` и
-4 ответа `409`; созданы и завершены две поездки. В примере трейса завершение
-заняло 1,1 мс и содержит пять дочерних PostgreSQL-спанов.
-
-- [Jaeger: трейс завершения поездки с PostgreSQL-спанами](docs/lab02/jaeger.png).
-- [Grafana: HTTP-ответы и бизнес-счётчики двух запусков](docs/lab02/grafana.png).
-
-## Границы работы
-
-В ЛР3 реализованы также выборка порциями и приоритетная очередь. Идемпотентность,
-Docker-образ и mutation testing —
-необязательные бонусы, не реализованы; `Idempotency-Key` не используется.
-Брокер и переход на gRPC относятся к следующей работе.
+Выполнены обязательные ЛР1–4, приоритетная очередь/порционная выборка ЛР3 и W3C
+через gRPC/Kafka. HTTP-идемпотентность по Idempotency-Key, Docker-образ,
+WatchTripPositions и mutation testing не реализованы. Inbox не означает надёжную
+исходящую доставку: transactional outbox относится к ЛР5.

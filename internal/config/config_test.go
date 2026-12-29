@@ -11,7 +11,12 @@ func validEnvironment(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
 	t.Setenv("OTEL_TRACES_SAMPLER", "parentbased_always_on")
-	t.Setenv("PUSH_HTTP_URL", "http://localhost:8090")
+	t.Setenv("GRPC_ADDR", ":9091")
+	t.Setenv("PUSH_GRPC_ADDR", "localhost:9090")
+	t.Setenv("BROKER_BROKERS", "localhost:9092")
+	for name, value := range map[string]string{"TRIP_EVENTS_TOPIC": "trip.events.v1", "TRIP_COMMANDS_TOPIC": "trip.commands.v1", "TRIP_COMMANDS_DLQ_TOPIC": "trip.commands.v1.dlq", "CONSUMER_GROUP": "trip-service", "BROKER_PUBLISH_TIMEOUT": "2s", "BROKER_COMMIT_TIMEOUT": "2s", "BROKER_POLL_TIMEOUT": "1s", "BROKER_LAG_INTERVAL": "5s", "BROKER_MAX_PARTITIONS": "4", "BROKER_MAX_POLL_RECORDS": "100"} {
+		t.Setenv(name, value)
+	}
 	t.Setenv("POSITION_WORKERS", "4")
 	t.Setenv("POSITION_QUEUE_SIZE", "100")
 	t.Setenv("POSITION_SCAN_BATCH_SIZE", "100")
@@ -47,16 +52,28 @@ func TestRejectInvalidEnvironment(t *testing.T) {
 }
 
 func TestPositionConfig(t *testing.T) {
-	for _, name := range []string{"PUSH_HTTP_URL", "POSITION_WORKERS", "POSITION_QUEUE_SIZE", "POSITION_SCAN_BATCH_SIZE", "POSITION_STALE_AFTER", "POSITION_CHECK_INTERVAL", "PUSH_REQUEST_TIMEOUT"} {
+	for _, name := range []string{"PUSH_GRPC_ADDR", "POSITION_WORKERS", "POSITION_QUEUE_SIZE", "POSITION_SCAN_BATCH_SIZE", "POSITION_STALE_AFTER", "POSITION_CHECK_INTERVAL", "PUSH_REQUEST_TIMEOUT"} {
 		t.Run(name, func(t *testing.T) {
 			validEnvironment(t)
 			invalid := "0"
-			if name == "PUSH_HTTP_URL" {
+			if name == "PUSH_GRPC_ADDR" {
 				invalid = ""
 			}
 			t.Setenv(name, invalid)
 			if _, err := Load(); err == nil || !strings.Contains(err.Error(), name) {
 				t.Fatalf("invalid %s: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestBrokerAndGRPCConfig(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{{"GRPC_ADDR", "wrong"}, {"BROKER_BROKERS", "localhost:9092,"}, {"BROKER_BROKERS", ""}, {"TRIP_EVENTS_TOPIC", ""}, {"CONSUMER_GROUP", ""}, {"BROKER_MAX_PARTITIONS", "0"}, {"BROKER_MAX_POLL_RECORDS", "-1"}, {"BROKER_COMMIT_TIMEOUT", "0s"}} {
+		t.Run(tc.name+tc.value, func(t *testing.T) {
+			validEnvironment(t)
+			t.Setenv(tc.name, tc.value)
+			if _, err := Load(); err == nil {
+				t.Fatal("expected config error")
 			}
 		})
 	}

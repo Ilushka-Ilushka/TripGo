@@ -18,5 +18,6 @@ type tripRepository interface {
 
 type txManager interface {
 	Do(context.Context, func(context.Context) error) error
+	AfterCommit(context.Context, func(context.Context))
 }
 type metrics interface{ TripCreated(context.Context) }

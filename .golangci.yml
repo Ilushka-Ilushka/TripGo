@@ -59,6 +59,8 @@ linters:
               desc: домен не знает про телеметрию
             - pkg: github.com/Ilushka-Ilushka/TripGo/api
               desc: домен не знает про сгенерированный транспорт
+            - pkg: github.com/Ilushka-Ilushka/TripGo/internal/generated
+              desc: protobuf не проникает в домен
         usecase:
           files:
             - "**/internal/usecase/**"
@@ -73,6 +75,20 @@ linters:
               desc: usecase не строит SQL
             - pkg: github.com/Ilushka-Ilushka/TripGo/api
               desc: usecase не знает про сгенерированный транспорт
+            - pkg: github.com/Ilushka-Ilushka/TripGo/internal/generated
+              desc: protobuf не проникает в usecase
+            - pkg: google.golang.org/grpc
+              desc: usecase не знает про gRPC
+            - pkg: github.com/twmb/franz-go
+              desc: usecase не знает про Kafka
+        grpc:
+          files:
+            - "**/internal/grpc/**"
+          deny:
+            - pkg: github.com/Ilushka-Ilushka/TripGo/internal/repository
+              desc: транспорт зависит только от интерфейсов usecase
+            - pkg: github.com/Ilushka-Ilushka/TripGo/internal/infra
+              desc: инфраструктуру собирает container
         http:
           files:
             - "**/internal/http/**"
