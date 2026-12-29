@@ -11,23 +11,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ilushka-Ilushka/TripGo/internal/config"
+	"github.com/Ilushka-Ilushka/TripGo/internal/gateway/push"
 	transport "github.com/Ilushka-Ilushka/TripGo/internal/http"
 	"github.com/Ilushka-Ilushka/TripGo/internal/http/domainerror"
+	listhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/position/list"
+	savehandler "github.com/Ilushka-Ilushka/TripGo/internal/http/position/save"
 	createhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/create"
 	finishhandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/finish"
 	gethandler "github.com/Ilushka-Ilushka/TripGo/internal/http/trip/get"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/postgres/transaction"
 	"github.com/Ilushka-Ilushka/TripGo/internal/infra/telemetry"
 	repository "github.com/Ilushka-Ilushka/TripGo/internal/repository/trip"
+	listcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/position/list"
+	savecase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/position/save"
 	createcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/create"
 	finishcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/finish"
 	getcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/get"
+	"github.com/Ilushka-Ilushka/TripGo/internal/worker/positions"
 )
 
 type Container struct {
 	Server    *http.Server
 	Telemetry *telemetry.Telemetry
 	pool      *pgxpool.Pool
+	checks    *positions.Pool
+	push      *push.Client
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -79,10 +87,24 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("register active trips gauge: %w", err)
 	}
 	log := c.Telemetry.Logger
+	tracer := c.Telemetry.TracerProvider.Tracer("trip-service/positions")
+	c.push, err = push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout, tracer)
+	if err != nil {
+		return fmt.Errorf("initialize push gateway: %w", err)
+	}
+	checks := positions.New(positions.Config{
+		CheckInterval: cfg.PositionCheckInterval, StaleAfter: cfg.PositionStaleAfter, RequestTimeout: cfg.PushRequestTimeout,
+		Workers: cfg.PositionWorkers, QueueSize: cfg.PositionQueueSize, BatchSize: cfg.PositionScanBatchSize,
+	}, repo, c.push, c.Telemetry, tracer, log)
+	if err = c.Telemetry.RegisterPositionGauges(checks.QueueSize, checks.Active); err != nil {
+		return fmt.Errorf("register position gauges: %w", err)
+	}
 	create := createhandler.New(createcase.New(repo, tx, c.Telemetry, log), log)
 	get := gethandler.New(getcase.New(repo), log)
-	finish := finishhandler.New(finishcase.New(repo, tx, c.Telemetry, log), log)
-	router, err := transport.New(transport.Actions{Create: create.Handle, Get: get.Handle, Finish: finish.Handle}, c.pool.Ping, cfg.QueryTimeout)
+	finish := finishhandler.New(finishcase.New(repo, tx, c.Telemetry, checks, log), log)
+	save := savehandler.New(savecase.New(repo, tx, c.Telemetry, checks, time.Now), log)
+	list := listhandler.New(listcase.New(repo), log)
+	router, err := transport.New(transport.Actions{Create: create.Handle, Get: get.Handle, Finish: finish.Handle, SavePosition: save.Handle, ListPositions: list.Handle}, c.pool.Ping, cfg.QueryTimeout)
 	if err != nil {
 		return fmt.Errorf("initialize HTTP router: %w", err)
 	}
@@ -94,12 +116,22 @@ func (c *Container) initialize(ctx context.Context, cfg config.Config) error {
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
 	}
+	// The signal context expires before HTTP drains. Close owns scanner shutdown.
+	c.checks = checks
+	c.checks.Start(context.WithoutCancel(ctx))
 	return nil
 }
 
 // Close drains telemetry (including the DB gauge) before closing the DB pool.
 // The caller shuts down HTTP first; every phase shares the same total budget.
 func (c *Container) Close(ctx context.Context) error {
+	var drainErr error
+	if c.checks != nil {
+		drainErr = c.checks.Shutdown(ctx)
+	}
+	if c.push != nil {
+		c.push.CloseIdleConnections()
+	}
 	// An optional collector cannot consume the database's shutdown budget.
 	// Reserve at least three quarters of the remaining budget for the pool.
 	flushBudget := time.Second
@@ -112,14 +144,14 @@ func (c *Container) Close(ctx context.Context) error {
 	}
 	cancel()
 	if c.pool == nil {
-		return nil
+		return drainErr
 	}
 	done := make(chan struct{})
 	go func() { c.pool.Close(); close(done) }()
 	select {
 	case <-done:
-		return nil
+		return drainErr
 	case <-ctx.Done():
-		return fmt.Errorf("close database: %w", ctx.Err())
+		return errors.Join(drainErr, fmt.Errorf("close database: %w", ctx.Err()))
 	}
 }

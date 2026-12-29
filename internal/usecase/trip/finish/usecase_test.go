@@ -35,6 +35,7 @@ func TestFinish(t *testing.T) {
 			repo := NewMocktripRepository(ctrl)
 			tx := NewMocktxManager(ctrl)
 			meter := NewMockmetrics(ctrl)
+			queue := NewMockchecks(ctrl)
 			id := uuid.New()
 			repo.EXPECT().Get(gomock.Any(), id, true).Return(model.Trip{ID: id, Status: tc.status}, tc.fetch)
 			if tc.fetch == nil && tc.status == trip.StatusActive {
@@ -56,9 +57,10 @@ func TestFinish(t *testing.T) {
 				return tc.commit
 			})
 			if tc.want == nil {
+				queue.EXPECT().Cancel(gomock.Any(), id)
 				meter.EXPECT().TripCompleted(gomock.Any())
 			}
-			got, err := finish.New(repo, tx, meter, slog.New(slog.NewJSONHandler(io.Discard, nil))).Execute(context.Background(), id)
+			got, err := finish.New(repo, tx, meter, queue, slog.New(slog.NewJSONHandler(io.Discard, nil))).Execute(context.Background(), id)
 			if tc.want != nil {
 				if !errors.Is(err, tc.want) || got.ID != uuid.Nil {
 					t.Fatalf("result %#v %v", got, err)

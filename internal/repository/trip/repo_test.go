@@ -22,7 +22,7 @@ import (
 	finishcase "github.com/Ilushka-Ilushka/TripGo/internal/usecase/trip/finish"
 )
 
-// TEST_DATABASE_URL must point to a dedicated database with both migrations applied.
+// TEST_DATABASE_URL must point to a dedicated database with all migrations applied.
 func testStore(t *testing.T) (*Store, *pgxpool.Pool) {
 	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -55,7 +55,7 @@ func TestConcurrentLifecycle(t *testing.T) {
 	tx := transaction.New(pool, 5*time.Second)
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	create := createcase.New(store, tx, noMetrics{}, log)
-	finishcase := finishcase.New(store, tx, noMetrics{}, log)
+	finishcase := finishcase.New(store, tx, noMetrics{}, noChecks{}, log)
 	ctx := context.Background()
 	data := testData()
 	var wg sync.WaitGroup
@@ -178,7 +178,13 @@ func TestTransactionRollbackAndNesting(t *testing.T) {
 	}
 }
 
-type noMetrics struct{}
+type (
+	noMetrics struct{}
+	noChecks  struct{}
+)
+
+func (noChecks) Cancel(context.Context, uuid.UUID) {}
+func (noMetrics) PositionSaved(context.Context)    {}
 
 func (noMetrics) TripCreated(context.Context)   {}
 func (noMetrics) TripCompleted(context.Context) {}
@@ -215,7 +221,7 @@ func TestTimestampRoundTripMatchesCreateAndFinish(t *testing.T) {
 		}
 	}
 	assertEqual(created)
-	finished, err := finishcase.New(store, tx, noMetrics{}, log).Execute(ctx, created.ID)
+	finished, err := finishcase.New(store, tx, noMetrics{}, noChecks{}, log).Execute(ctx, created.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
