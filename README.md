@@ -4,6 +4,16 @@
 PostgreSQL, фоновые запросы координат через gRPC Push Service, Kafka-команды
 с inbox и события завершения. Модуль `github.com/Ilushka-Ilushka/TripGo`.
 
+## Презентация и защита
+
+- [Презентация TripGo](docs/defence/TripGo.pptx)
+- [План демонстрации и вопросы](docs/defence/Walkthrough.md)
+- [Сценарий живого показа](docs/defence/demo.py): `python3 docs/defence/demo.py --port 8080`.
+
+В `main` объединены лабораторные работы 1–4 (PR #1–#4). Разделы презентации
+об outbox и повторных попытках относятся к отдельной ветке `homework/05`;
+код ЛР5 в `main` не включён.
+
 ## Запуск и проверка
 
 Нужны Go 1.24.4+, make, tripgoctl и окружение Docker/Kubernetes курса.
